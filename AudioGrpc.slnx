@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="AudioGrpc.Client/AudioGrpc.Client.csproj" />
+  <Project Path="AudioGrpc.Server/AudioGrpc.Server.csproj" />
+  <Project Path="AudioGrpc.Shared/AudioGrpc.Shared.csproj" />
+</Solution>

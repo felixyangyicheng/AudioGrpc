@@ -1,0 +1,230 @@
+using Grpc.Core;
+using AudioGrpc.Server.Services;
+using AudioGrpc.Shared.Models;
+using AudioGrpc.Shared.Protos;
+using static AudioGrpc.Shared.Protos.Signaling;
+
+namespace AudioGrpc.Server.Services;
+
+/// <summary>
+/// gRPC signaling service — handles user presence, call setup, and SDP/ICE relay.
+/// </summary>
+public class SignalingServiceImpl : SignalingBase
+{
+    private readonly CallStateManager _state;
+    private readonly ILogger<SignalingServiceImpl> _logger;
+
+    public SignalingServiceImpl(CallStateManager state, ILogger<SignalingServiceImpl> logger)
+    {
+        _state = state;
+        _logger = logger;
+    }
+
+    public override Task<JoinResponse> Join(JoinRequest request, ServerCallContext context)
+    {
+        var userId = Guid.NewGuid().ToString("N");
+        _state.AddUser(userId, request.Username);
+
+        var response = new JoinResponse { UserId = userId };
+        response.Users.AddRange(_state.GetAllUsers().Select(u => new UserInfo
+        {
+            UserId = u.UserId,
+            Username = u.Username
+        }));
+
+        _logger.LogInformation("User {Username} joined with id {UserId}", request.Username, userId);
+
+        // Notify others
+        _ = _state.BroadcastUserList();
+
+        return Task.FromResult(response);
+    }
+
+    public override async Task<Empty> Leave(LeaveRequest request, ServerCallContext context)
+    {
+        var user = _state.GetUser(request.UserId);
+        if (user != null)
+        {
+            _state.RemoveUser(request.UserId);
+            _logger.LogInformation("User {Username} left", user.Username);
+            await _state.BroadcastUserList();
+        }
+        return new Empty();
+    }
+
+    public override async Task<CallResponse> CallUser(CallRequest request, ServerCallContext context)
+    {
+        var caller = _state.GetUser(request.CallerId);
+        var callee = _state.GetUser(request.CalleeId);
+
+        if (caller == null || callee == null)
+        {
+            return new CallResponse
+            {
+                Accepted = false,
+                Message = "User not found"
+            };
+        }
+
+        var mode = request.Mode;
+
+        var offer = _state.CreateOffer(request.CallerId, request.CalleeId, mode);
+
+        _logger.LogInformation("Call from {Caller} to {Callee} (mode: {Mode})",
+            caller.Username, callee.Username, mode);
+
+        // Push incoming call event to callee
+        await _state.PushEvent(request.CalleeId, new ServerEvent
+        {
+            IncomingCall = new IncomingCall
+            {
+                CallId = offer.CallId,
+                Mode = request.Mode,
+                Caller = new UserInfo { UserId = caller.UserId, Username = caller.Username }
+            }
+        });
+
+        return new CallResponse
+        {
+            Accepted = true,
+            CallId = offer.CallId,
+            Message = $"Calling {callee.Username}..."
+        };
+    }
+
+    public override async Task<Empty> AnswerCall(AnswerCallRequest request, ServerCallContext context)
+    {
+        var offer = _state.GetOffer(request.CallId);
+        if (offer == null)
+        {
+            _logger.LogWarning("AnswerCall: offer {CallId} not found", request.CallId);
+            return new Empty();
+        }
+
+        var caller = _state.GetUser(offer.CallerId);
+        var callee = _state.GetUser(offer.CalleeId);
+
+        if (caller == null || callee == null)
+            return new Empty();
+
+        _state.RemoveOffer(request.CallId);
+        _state.CreateCall(request.CallId, new List<string> { offer.CallerId, offer.CalleeId }, offer.Mode);
+
+        _logger.LogInformation("Call {CallId} accepted by {Callee}", request.CallId, callee.Username);
+
+        // Notify caller that call was accepted
+        await _state.PushEvent(offer.CallerId, new ServerEvent
+        {
+            CallResult = new CallResult
+            {
+                CallId = request.CallId,
+                Success = true,
+                Message = "Call accepted",
+                RemoteUser = new UserInfo { UserId = callee.UserId, Username = callee.Username },
+                Mode = offer.Mode
+            }
+        });
+
+        return new Empty();
+    }
+
+    public override async Task<Empty> DeclineCall(AnswerCallRequest request, ServerCallContext context)
+    {
+        var offer = _state.RemoveOffer(request.CallId);
+        if (offer == null)
+            return new Empty();
+
+        var caller = _state.GetUser(offer.CallerId);
+        var callee = _state.GetUser(offer.CalleeId);
+
+        if (caller == null)
+            return new Empty();
+
+        _logger.LogInformation("Call {CallId} declined by {UserId}", request.CallId, request.UserId);
+
+        await _state.PushEvent(offer.CallerId, new ServerEvent
+        {
+            CallResult = new CallResult
+            {
+                CallId = request.CallId,
+                Success = false,
+                Message = "Call declined",
+                RemoteUser = callee != null
+                    ? new UserInfo { UserId = callee.UserId, Username = callee.Username }
+                    : null
+            }
+        });
+
+        return new Empty();
+    }
+
+    public override async Task<Empty> SendSignal(SignalRequest request, ServerCallContext context)
+    {
+        _logger.LogDebug("Signal: {Type} from {From} to {To} (call {CallId})",
+            request.Data.Type, request.FromUserId, request.ToUserId, request.CallId);
+
+        await _state.PushEvent(request.ToUserId, new ServerEvent
+        {
+            SignalReceived = new SignalData
+            {
+                Type = request.Data.Type,
+                Payload = request.Data.Payload
+            }
+        });
+
+        return new Empty();
+    }
+
+    public override async Task<Empty> EndCall(EndCallRequest request, ServerCallContext context)
+    {
+        var call = _state.RemoveCall(request.CallId);
+        if (call == null)
+            return new Empty();
+
+        _logger.LogInformation("Call {CallId} ended by {UserId}", request.CallId, request.UserId);
+
+        foreach (var uid in call.UserIds.Where(u => u != request.UserId))
+        {
+            await _state.PushEvent(uid, new ServerEvent
+            {
+                CallEnded = new CallEnded
+                {
+                    CallId = request.CallId,
+                    ByUserId = request.UserId
+                }
+            });
+        }
+
+        return new Empty();
+    }
+
+    public override async Task EventStream(JoinRequest request, IServerStreamWriter<ServerEvent> responseStream, ServerCallContext context)
+    {
+        // This method should be called AFTER Join to receive push events.
+        // We store the userId-to-channel mapping via the username as a lookup key.
+        // A simpler approach: the client calls EventStream directly as a long-lived stream.
+        // We use the username to find the user's event channel.
+
+        var user = _state.GetAllUsers().LastOrDefault(u => u.Username == request.Username);
+        if (user == null)
+        {
+            _logger.LogWarning("EventStream: user {Username} not found", request.Username);
+            return;
+        }
+
+        var channel = _state.GetOrCreateEventChannel(user.UserId);
+        var reader = channel.Reader;
+
+        try
+        {
+            await foreach (var evt in reader.ReadAllAsync(context.CancellationToken))
+            {
+                await responseStream.WriteAsync(evt);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogInformation("EventStream cancelled for {Username}", request.Username);
+        }
+    }
+}

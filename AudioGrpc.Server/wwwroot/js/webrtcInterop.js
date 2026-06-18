@@ -1,0 +1,104 @@
+// ── WebRTC Interop Bridge ──────────────────────────────────
+// This script provides JS functions callable from C# via IJSRuntime.
+// It mirrors the existing AudioWebRTC webrtcInterop.js pattern.
+
+window.webrtcInterop = {
+    peerConnections: {},
+
+    // ── Get User Media ──────────────────────────────────────
+    async getUserMedia(audioConstraints) {
+        try {
+            const constraints = audioConstraints || { audio: true };
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            return true;
+        } catch (err) {
+            console.error('getUserMedia error:', err);
+            return false;
+        }
+    },
+
+    // ── Create Peer Connection ───────────────────────────────
+    createPeerConnection(callId, config) {
+        const pcConfig = config || {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun.voiparound.com' }
+            ]
+        };
+
+        const pc = new RTCPeerConnection(pcConfig);
+        this.peerConnections[callId] = pc;
+
+        // Get local audio stream
+        navigator.mediaDevices.getUserMedia({ audio: true })
+            .then(stream => {
+                stream.getTracks().forEach(track => pc.addTrack(track, stream));
+            });
+
+        return pc;
+    },
+
+    // ── Create Offer ─────────────────────────────────────────
+    async createOffer(callId) {
+        const pc = this.peerConnections[callId];
+        if (!pc) throw new Error('No peer connection for ' + callId);
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        return JSON.stringify(offer);
+    },
+
+    // ── Create Answer ───────────────────────────────────────
+    async createAnswer(callId) {
+        const pc = this.peerConnections[callId];
+        if (!pc) throw new Error('No peer connection for ' + callId);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        return JSON.stringify(answer);
+    },
+
+    // ── Set Remote Description ──────────────────────────────
+    async setRemoteDescription(callId, sdpJson) {
+        const pc = this.peerConnections[callId];
+        if (!pc) throw new Error('No peer connection for ' + callId);
+
+        const desc = JSON.parse(sdpJson);
+        await pc.setRemoteDescription(new RTCSessionDescription(desc));
+    },
+
+    // ── Add ICE Candidate ───────────────────────────────────
+    async addIceCandidate(callId, candidateJson) {
+        const pc = this.peerConnections[callId];
+        if (!pc) return;
+
+        const candidate = JSON.parse(candidateJson);
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+    },
+
+    // ── Close Peer Connection ───────────────────────────────
+    closePeerConnection(callId) {
+        const pc = this.peerConnections[callId];
+        if (pc) {
+            pc.close();
+            delete this.peerConnections[callId];
+        }
+    },
+
+    // ── Set up ICE callback ─────────────────────────────────
+    setupIceCallback(callId, dotNetRef) {
+        const pc = this.peerConnections[callId];
+        if (!pc) return;
+
+        pc.onicecandidate = (event) => {
+            if (event.candidate) {
+                dotNetRef.invokeMethodAsync('OnIceCandidate', JSON.stringify(event.candidate));
+            }
+        };
+
+        pc.ontrack = (event) => {
+            // We'll handle remote audio element attachment from C#
+            dotNetRef.invokeMethodAsync('OnRemoteTrack', event.streams[0] ? true : false);
+        };
+    }
+};

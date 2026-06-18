@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package audiogrpc.signaling;
+
+option csharp_namespace = "AudioGrpc.Shared.Protos";
+
+// ── Messages ────────────────────────────────────────────────
+
+message Empty {}
+
+message UserInfo {
+  string user_id = 1;
+  string username = 2;
+}
+
+message JoinRequest {
+  string username = 1;
+}
+
+message JoinResponse {
+  string user_id = 1;
+  repeated UserInfo users = 2;
+}
+
+message LeaveRequest {
+  string user_id = 1;
+}
+
+// Call mode selection
+enum CallMode {
+  WEBRTC = 0;   // gRPC signaling + WebRTC audio
+  GRPC_AUDIO = 1; // gRPC signaling + gRPC audio streaming
+}
+
+message CallRequest {
+  string caller_id = 1;
+  string callee_id = 2;
+  CallMode mode = 3;
+}
+
+message CallResponse {
+  bool accepted = 1;
+  string call_id = 2;
+  string message = 3;
+}
+
+message AnswerCallRequest {
+  string call_id = 1;
+  string user_id = 2;
+  bool accept = 3;
+}
+
+message SignalData {
+  string type = 1;       // "offer", "answer", "ice-candidate"
+  string payload = 2;    // JSON-serialized SDP or ICE candidate
+}
+
+message SignalRequest {
+  string call_id = 1;
+  string from_user_id = 2;
+  string to_user_id = 3;
+  SignalData data = 4;
+}
+
+message EndCallRequest {
+  string call_id = 1;
+  string user_id = 2;
+}
+
+// ── Server → Client Events (server streaming) ───────────────
+
+message ServerEvent {
+  oneof event {
+    UserListUpdate user_list_update = 1;
+    IncomingCall incoming_call = 2;
+    CallResult call_result = 3;
+    SignalData signal_received = 4;
+    CallEnded call_ended = 5;
+    AudioStreamReady audio_stream_ready = 6;
+  }
+}
+
+message UserListUpdate {
+  repeated UserInfo users = 1;
+}
+
+message IncomingCall {
+  string call_id = 1;
+  UserInfo caller = 2;
+  CallMode mode = 3;
+}
+
+message CallResult {
+  string call_id = 1;
+  bool success = 2;
+  string message = 3;
+  UserInfo remote_user = 4;
+  CallMode mode = 5;
+}
+
+message CallEnded {
+  string call_id = 1;
+  string by_user_id = 2;
+}
+
+message AudioStreamReady {
+  string call_id = 1;
+  string stream_endpoint = 2;  // gRPC audio stream endpoint info
+}
+
+// ── Service ─────────────────────────────────────────────────
+
+service Signaling {
+  // Join the server and get user list + stream of events
+  rpc Join(JoinRequest) returns (JoinResponse);
+
+  // Leave the server
+  rpc Leave(LeaveRequest) returns (Empty);
+
+  // Call another user
+  rpc CallUser(CallRequest) returns (CallResponse);
+
+  // Answer an incoming call
+  rpc AnswerCall(AnswerCallRequest) returns (Empty);
+
+  // Decline an incoming call
+  rpc DeclineCall(AnswerCallRequest) returns (Empty);
+
+  // Send signaling data (SDP / ICE candidates for WebRTC mode)
+  rpc SendSignal(SignalRequest) returns (Empty);
+
+  // End an active call
+  rpc EndCall(EndCallRequest) returns (Empty);
+
+  // Server-sent event stream (user updates, incoming calls, signals)
+  rpc EventStream(JoinRequest) returns (stream ServerEvent);
+}

@@ -1,0 +1,382 @@
+@page "/"
+@using System.Text.Json
+@implements IAsyncDisposable
+@inject GrpcSignalingService Signaling
+@inject WebRTCService WebRTC
+@inject IJSRuntime JS
+
+<PageTitle>AudioGrpc — Call</PageTitle>
+
+@if (!Signaling.IsConnected)
+{
+    <div class="card" style="max-width:400px; margin:4rem auto;">
+        <h2 style="margin-bottom:1rem;">Join AudioGrpc</h2>
+        <div style="display:flex; gap:0.5rem;">
+            <input @bind="username" placeholder="Enter your name" 
+                   @onkeydown="HandleKeyDown" />
+            <button class="btn btn-primary" @onclick="JoinAsync" disabled="@string.IsNullOrWhiteSpace(username)">
+                Join
+            </button>
+        </div>
+    </div>
+}
+else
+{
+    <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
+            <h2>Online Users</h2>
+            <span class="badge badge-connected">Connected as @username</span>
+        </div>
+
+        @if (users.Count == 0)
+        {
+            <p style="color:var(--text-muted);">No other users online.</p>
+        }
+        else
+        {
+            <ul class="user-list">
+                @foreach (var u in users)
+                {
+                    @if (u.UserId == Signaling.UserId) continue;
+                    <li>
+                        <span class="username">@u.Username</span>
+                        <div style="display:flex; gap:0.5rem; align-items:center;">
+                            @if (currentCallState == CallState.Idle || currentCallState == CallState.Idle)
+                            {
+                                <button class="btn btn-primary btn-sm" @onclick="() => StartCall(u.UserId, CallMode.Webrtc)">
+                                    📞 WebRTC
+                                </button>
+                                <button class="btn btn-accent btn-sm" @onclick="() => StartCall(u.UserId, CallMode.GrpcAudio)">
+                                    🎙️ gRPC Audio
+                                </button>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+
+    @* ── Active Call Panel ──────────────────────────────────── *@
+    @if (currentCallState != CallState.Idle)
+    {
+        <div class="card call-panel">
+            <div class="call-status">
+                @switch (currentCallState)
+                {
+                    case CallState.Calling:
+                        <span>📞 Calling <strong>@remoteUsername</strong> (@currentMode == CallMode.GrpcAudio ? "gRPC Audio" : "WebRTC")...</span>
+                        break;
+                    case CallState.Ringing:
+                        <span>🔔 Incoming call from <strong>@remoteUsername</strong> (@currentMode == CallMode.GrpcAudio ? "gRPC Audio" : "WebRTC")</span>
+                        break;
+                    case CallState.InCall:
+                        <span>🔊 In call with <strong>@remoteUsername</strong> (@currentMode == CallMode.GrpcAudio ? "gRPC Audio" : "WebRTC")</span>
+                        break;
+                }
+            </div>
+
+            @if (currentCallState == CallState.Ringing)
+            {
+                <div style="display:flex; gap:1rem; justify-content:center;">
+                    <button class="btn btn-primary" @onclick="AcceptCall">✅ Accept</button>
+                    <button class="btn btn-danger" @onclick="DeclineCall">❌ Decline</button>
+                </div>
+            }
+
+            @if (currentCallState == CallState.InCall)
+            {
+                <div class="audio-bar">
+                    <div class="fill" style="width:@(audioLevel)%"></div>
+                </div>
+                <button class="btn btn-danger" @onclick="EndCall">🔴 End Call</button>
+            }
+
+            @if (currentCallState == CallState.Calling)
+            {
+                <button class="btn btn-danger" @onclick="CancelCall">Cancel</button>
+            }
+
+            @* WebRTC mode status *@
+            @if (currentMode == CallMode.Webrtc && currentCallState == CallState.InCall)
+            {
+                <p style="margin-top:1rem; font-size:0.85rem; color:var(--text-muted);">
+                    Audio is flowing via WebRTC peer-to-peer 🎧
+                </p>
+            }
+
+            @* gRPC Audio mode status *@
+            @if (currentMode == CallMode.GrpcAudio && currentCallState == CallState.InCall)
+            {
+                <p style="margin-top:1rem; font-size:0.85rem; color:var(--text-muted);">
+                    Audio is streaming via gRPC 🔊
+                </p>
+            }
+        </div>
+    }
+}
+
+@* ── Hidden Element for Remote Audio (WebRTC) ───────────── *@
+<audio id="remoteAudio" autoplay style="display:none;"></audio>
+
+@code {
+    // ── Fields ──────────────────────────────────────────────
+    private string username = string.Empty;
+    private List<UserInfo> users = new();
+    private string currentCallId = string.Empty;
+    private string remoteUserId = string.Empty;
+    private string remoteUsername = string.Empty;
+    private CallMode currentMode = CallMode.Webrtc;
+    private CallState currentCallState = CallState.Idle;
+    private int audioLevel = 0; // For visualization
+
+    private DotNetObjectReference<Home>? _dotNetRef;
+
+    // ── Lifecycle ───────────────────────────────────────────
+    protected override void OnInitialized()
+    {
+        Signaling.OnUserListUpdated += HandleUserListUpdated;
+        Signaling.OnIncomingCall += HandleIncomingCall;
+        Signaling.OnCallResult += HandleCallResult;
+        Signaling.OnSignalReceived += HandleSignalReceived;
+        Signaling.OnCallEnded += HandleCallEnded;
+        _dotNetRef = DotNetObjectReference.Create(this);
+    }
+
+    // ── Join / Leave ────────────────────────────────────────
+    private async Task JoinAsync()
+    {
+        if (string.IsNullOrWhiteSpace(username)) return;
+        try
+        {
+            var response = await Signaling.Join(username);
+            users = response.Users.ToList();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Join error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await JoinAsync();
+    }
+
+    // ── Call Initiation ─────────────────────────────────────
+    private async Task StartCall(string targetUserId, CallMode mode)
+    {
+        if (currentCallState != CallState.Idle) return;
+
+        remoteUserId = targetUserId;
+        currentMode = mode;
+        var callee = users.FirstOrDefault(u => u.UserId == targetUserId);
+        remoteUsername = callee?.Username ?? "Unknown";
+
+        try
+        {
+            currentCallState = CallState.Calling;
+            var response = await Signaling.CallUser(targetUserId, mode);
+            currentCallId = response.CallId;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Call error: {ex.Message}");
+            currentCallState = CallState.Idle;
+        }
+    }
+
+    private async Task CancelCall()
+    {
+        await Signaling.EndCall(currentCallId);
+        ResetCall();
+    }
+
+    // ── Answer / Decline ────────────────────────────────────
+    private async Task AcceptCall()
+    {
+        currentCallState = CallState.InCall;
+
+        if (currentMode == CallMode.Webrtc)
+        {
+            await InitializeWebRTCCall(false);
+        }
+        else
+        {
+            await InitializeGrpcAudioCall();
+        }
+
+        await Signaling.AnswerCall(currentCallId, true);
+    }
+
+    private async Task DeclineCall()
+    {
+        await Signaling.DeclineCall(currentCallId);
+        ResetCall();
+    }
+
+    // ── End Call ────────────────────────────────────────────
+    private async Task EndCall()
+    {
+        if (currentMode == CallMode.Webrtc)
+        {
+            await WebRTC.ClosePeerConnection(currentCallId);
+        }
+
+        await Signaling.EndCall(currentCallId);
+        ResetCall();
+    }
+
+    // ── WebRTC Mode ─────────────────────────────────────────
+    private async Task InitializeWebRTCCall(bool isCaller)
+    {
+        await WebRTC.GetUserMedia();
+        await WebRTC.CreatePeerConnection(currentCallId);
+        await WebRTC.SetupIceCallback(currentCallId, _dotNetRef!);
+
+        if (isCaller)
+        {
+            var offer = await WebRTC.CreateOffer(currentCallId);
+            await Signaling.SendSignal(currentCallId, remoteUserId, "offer", offer);
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnIceCandidate(string candidateJson)
+    {
+        await Signaling.SendSignal(currentCallId, remoteUserId, "ice-candidate", candidateJson);
+    }
+
+    [JSInvokable]
+    public async Task OnRemoteTrack(bool hasStream)
+    {
+        // Remote audio is played via the <audio id="remoteAudio"> element
+        if (hasStream)
+        {
+            await JS.InvokeVoidAsync("document.getElementById('remoteAudio').play");
+        }
+    }
+
+    // ── gRPC Audio Mode ─────────────────────────────────────
+    [Inject]
+    private GrpcAudioStreamService GrpcAudio { get; set; } = default!;
+
+    private async Task InitializeGrpcAudioCall()
+    {
+        var started = await GrpcAudio.StartStream(currentCallId, Signaling.UserId);
+        if (started)
+        {
+            // Start browser recording
+            await JS.InvokeVoidAsync("audioRecorder.startRecording", "audio/webm;codecs=opus",
+                DotNetObjectReference.Create(this), "OnAudioData");
+        }
+    }
+
+    /// <summary>
+    /// Called from JS when MediaRecorder has audio data.
+    /// </summary>
+    [JSInvokable]
+    public async Task OnAudioData(byte[] data)
+    {
+        await GrpcAudio.SendAudioChunk(data, "audio/webm;codecs=opus", 48000);
+    }
+
+    // ── Event Handlers ──────────────────────────────────────
+    private void HandleUserListUpdated(List<UserInfo> updatedUsers)
+    {
+        users = updatedUsers;
+        StateHasChanged();
+    }
+
+    private void HandleIncomingCall(IncomingCall call)
+    {
+        currentCallId = call.CallId;
+        remoteUserId = call.Caller.UserId;
+        remoteUsername = call.Caller.Username;
+        currentMode = call.Mode;
+        currentCallState = CallState.Ringing;
+        StateHasChanged();
+    }
+
+    private async void HandleCallResult(CallResult result)
+    {
+        if (result.Success)
+        {
+            currentCallState = CallState.InCall;
+            remoteUserId = result.RemoteUser?.UserId ?? remoteUserId;
+            remoteUsername = result.RemoteUser?.Username ?? remoteUsername;
+
+            if (currentMode == CallMode.Webrtc)
+            {
+                await InitializeWebRTCCall(true); // We are the caller
+            }
+            else
+            {
+                await InitializeGrpcAudioCall();
+            }
+        }
+        else
+        {
+            // Call declined or failed
+            ResetCall();
+        }
+        StateHasChanged();
+    }
+
+    private async void HandleSignalReceived(SignalData signal)
+    {
+        switch (signal.Type)
+        {
+            case "offer":
+                await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
+                var answer = await WebRTC.CreateAnswer(currentCallId);
+                await Signaling.SendSignal(currentCallId, remoteUserId, "answer", answer);
+                break;
+
+            case "answer":
+                await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
+                break;
+
+            case "ice-candidate":
+                await WebRTC.AddIceCandidate(currentCallId, signal.Payload);
+                break;
+        }
+    }
+
+    private void HandleCallEnded(CallEnded evt)
+    {
+        ResetCall();
+        StateHasChanged();
+    }
+
+    // ── Helpers ─────────────────────────────────────────────
+    private void ResetCall()
+    {
+        currentCallId = string.Empty;
+        remoteUserId = string.Empty;
+        remoteUsername = string.Empty;
+        currentCallState = CallState.Idle;
+        audioLevel = 0;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Signaling.OnUserListUpdated -= HandleUserListUpdated;
+        Signaling.OnIncomingCall -= HandleIncomingCall;
+        Signaling.OnCallResult -= HandleCallResult;
+        Signaling.OnSignalReceived -= HandleSignalReceived;
+        Signaling.OnCallEnded -= HandleCallEnded;
+        _dotNetRef?.Dispose();
+        await Signaling.Leave();
+        await GrpcAudio.DisposeAsync();
+    }
+
+    // ── Call State Enum ─────────────────────────────────────
+    public enum CallState
+    {
+        Idle,
+        Calling,
+        Ringing,
+        InCall
+    }
+}

@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package audiogrpc.audiostream;
+
+option csharp_namespace = "AudioGrpc.Shared.Protos";
+
+// ── Messages ────────────────────────────────────────────────
+
+message AudioChunk {
+  string call_id = 1;
+  string from_user_id = 2;
+  bytes audio_data = 3;
+  int32 sequence_number = 4;
+  int64 timestamp_ms = 5;
+  // Audio format info (sent in first chunk or periodically)
+  string mime_type = 6;       // e.g. "audio/webm", "audio/opus"
+  int32 sample_rate = 7;
+  bool is_silence = 8;        // flag for silence frames
+}
+
+// ── Service ─────────────────────────────────────────────────
+
+service AudioStream {
+  // Bidirectional streaming of audio data.
+  // Each peer sends their own audio chunks and receives the remote peer's chunks.
+  rpc StreamAudio(stream AudioChunk) returns (stream AudioChunk);
+}
