@@ -5,7 +5,15 @@ using Grpc.AspNetCore.Web;
 var builder = WebApplication.CreateBuilder(args);
 
 // ── gRPC ────────────────────────────────────────────────────
-builder.Services.AddGrpc();
+// Audio chunks are small (~100 ms of Opus); cap both directions explicitly
+// (config: AudioGrpc:MaxMessageSizeBytes) so oversized messages are rejected
+// instead of buffered without bound.
+var maxMessageSizeBytes = builder.Configuration.GetValue("AudioGrpc:MaxMessageSizeBytes", 4 * 1024 * 1024);
+builder.Services.AddGrpc(options =>
+{
+    options.MaxReceiveMessageSize = maxMessageSizeBytes;
+    options.MaxSendMessageSize = maxMessageSizeBytes;
+});
 builder.Services.AddSingleton<CallStateManager>();
 builder.Services.AddHostedService<CallStateMaintenanceService>();
 // The audio relay keeps its stream registry in instance state, so it must be
