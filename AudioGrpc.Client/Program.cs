@@ -24,6 +24,15 @@ var httpClient = new HttpClient(
 {
     BaseAddress = new Uri(baseUrl)
 };
+
+// Shared-secret auth: when AudioGrpc:AuthToken is set (wwwroot/appsettings.json),
+// send it as a bearer token. Empty (default) = auth disabled on both sides.
+var authToken = builder.Configuration["AudioGrpc:AuthToken"] ?? string.Empty;
+if (!string.IsNullOrEmpty(authToken))
+{
+    httpClient.DefaultRequestHeaders.TryAddWithoutValidation("authorization", $"Bearer {authToken}");
+}
+
 var grpcChannel = GrpcChannel.ForAddress(baseUrl, new GrpcChannelOptions
 {
     HttpClient = httpClient

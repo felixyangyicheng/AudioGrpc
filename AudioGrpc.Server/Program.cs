@@ -11,10 +11,13 @@ var builder = WebApplication.CreateBuilder(args);
 // (config: AudioGrpc:MaxMessageSizeBytes) so oversized messages are rejected
 // instead of buffered without bound.
 var maxMessageSizeBytes = builder.Configuration.GetValue("AudioGrpc:MaxMessageSizeBytes", 4 * 1024 * 1024);
+builder.Services.AddSingleton<AuthTokenInterceptor>();
 builder.Services.AddGrpc(options =>
 {
     options.MaxReceiveMessageSize = maxMessageSizeBytes;
     options.MaxSendMessageSize = maxMessageSizeBytes;
+    // Shared-secret bearer auth; no-op while AudioGrpc:AuthToken is empty.
+    options.Interceptors.Add<AuthTokenInterceptor>();
 });
 
 // Standard gRPC health service (grpc.health.v1.Health) for gRPC-aware
