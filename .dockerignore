@@ -1,0 +1,19 @@
+# Build artifacts
+**/bin/
+**/obj/
+**/TestResults/
+**/publish/
+
+# VCS / IDE
+.git/
+.gitignore
+.vs/
+.vscode/
+.idea/
+
+# CI and docs (not needed inside the image)
+.github/
+*.md
+
+# Dev-only settings
+**/Properties/launchSettings.json
