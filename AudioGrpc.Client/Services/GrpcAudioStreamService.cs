@@ -143,7 +143,17 @@ public class GrpcAudioStreamService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await StopStream();
-        _cts?.Dispose();
+        // Always release the CTS, even if stopping the stream throws
+        // (e.g. the JS interop call fails).
+        try
+        {
+            await StopStream();
+        }
+        finally
+        {
+            _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = null;
+        }
     }
 }

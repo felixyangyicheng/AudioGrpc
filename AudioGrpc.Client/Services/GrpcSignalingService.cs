@@ -273,8 +273,22 @@ public class GrpcSignalingService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
-        await Leave();
+        // Leave() cancels the event stream and sends the Leave RPC; dispose
+        // the CTS afterwards so the reconnect loop observes cancellation
+        // before the token source is gone.
+        try
+        {
+            await Leave();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error during dispose Leave");
+        }
+        finally
+        {
+            _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = null;
+        }
     }
 }

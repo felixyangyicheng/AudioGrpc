@@ -307,48 +307,69 @@ else
         StateHasChanged();
     }
 
-    private async void HandleCallResult(CallResult result)
-    {
-        if (result.Success)
-        {
-            currentCallState = CallState.InCall;
-            remoteUserId = result.RemoteUser?.UserId ?? remoteUserId;
-            remoteUsername = result.RemoteUser?.Username ?? remoteUsername;
+    // Event handlers are fire-and-forget (Action<T> delegates), so wrap the
+    // async work in a guarded Task instead of async void — exceptions in
+    // async void are unobserved and silently lost.
+    private void HandleCallResult(CallResult result) => _ = HandleCallResultSafeAsync(result);
 
-            if (currentMode == CallMode.Webrtc)
+    private async Task HandleCallResultSafeAsync(CallResult result)
+    {
+        try
+        {
+            if (result.Success)
             {
-                await InitializeWebRTCCall(true); // We are the caller
+                currentCallState = CallState.InCall;
+                remoteUserId = result.RemoteUser?.UserId ?? remoteUserId;
+                remoteUsername = result.RemoteUser?.Username ?? remoteUsername;
+
+                if (currentMode == CallMode.Webrtc)
+                {
+                    await InitializeWebRTCCall(true); // We are the caller
+                }
+                else
+                {
+                    await InitializeGrpcAudioCall();
+                }
             }
             else
             {
-                await InitializeGrpcAudioCall();
+                // Call declined or failed
+                ResetCall();
             }
+            StateHasChanged();
         }
-        else
+        catch (Exception ex)
         {
-            // Call declined or failed
-            ResetCall();
+            Console.Error.WriteLine($"Call result handling error: {ex.Message}");
         }
-        StateHasChanged();
     }
 
-    private async void HandleSignalReceived(SignalData signal)
+    private void HandleSignalReceived(SignalData signal) => _ = HandleSignalReceivedSafeAsync(signal);
+
+    private async Task HandleSignalReceivedSafeAsync(SignalData signal)
     {
-        switch (signal.Type)
+        try
         {
-            case "offer":
-                await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
-                var answer = await WebRTC.CreateAnswer(currentCallId);
-                await Signaling.SendSignal(currentCallId, remoteUserId, "answer", answer);
-                break;
+            switch (signal.Type)
+            {
+                case "offer":
+                    await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
+                    var answer = await WebRTC.CreateAnswer(currentCallId);
+                    await Signaling.SendSignal(currentCallId, remoteUserId, "answer", answer);
+                    break;
 
-            case "answer":
-                await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
-                break;
+                case "answer":
+                    await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
+                    break;
 
-            case "ice-candidate":
-                await WebRTC.AddIceCandidate(currentCallId, signal.Payload);
-                break;
+                case "ice-candidate":
+                    await WebRTC.AddIceCandidate(currentCallId, signal.Payload);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Signal handling error: {ex.Message}");
         }
     }
 
@@ -376,8 +397,14 @@ else
         Signaling.OnSignalReceived -= HandleSignalReceived;
         Signaling.OnCallEnded -= HandleCallEnded;
         _dotNetRef?.Dispose();
-        await Signaling.Leave();
-        await GrpcAudio.DisposeAsync();
+
+        // Dispose both services even if one fails — previously a throwing
+        // Signaling.Leave() skipped GrpcAudio.DisposeAsync entirely.
+        try { await Signaling.Leave(); }
+        catch (Exception ex) { Console.Error.WriteLine($"Leave error: {ex.Message}"); }
+
+        try { await GrpcAudio.DisposeAsync(); }
+        catch (Exception ex) { Console.Error.WriteLine($"Audio dispose error: {ex.Message}"); }
     }
 
     // ── Call State Enum ─────────────────────────────────────
