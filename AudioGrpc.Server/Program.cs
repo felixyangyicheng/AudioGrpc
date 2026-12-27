@@ -1,6 +1,7 @@
 using AudioGrpc.Server.Services;
 using AudioGrpc.Shared.Protos;
 using Grpc.AspNetCore.Web;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +15,13 @@ builder.Services.AddGrpc(options =>
     options.MaxReceiveMessageSize = maxMessageSizeBytes;
     options.MaxSendMessageSize = maxMessageSizeBytes;
 });
+
+// Standard gRPC health service (grpc.health.v1.Health) for gRPC-aware
+// load balancers and monitors; the HTTP GET /health below is the equivalent
+// for plain HTTP probes.
+builder.Services.AddGrpcHealthChecks()
+    .AddCheck("self", () => HealthCheckResult.Healthy("AudioGrpc server is running"));
+
 builder.Services.AddSingleton<CallStateManager>();
 builder.Services.AddHostedService<CallStateMaintenanceService>();
 // The audio relay keeps its stream registry in instance state, so it must be
@@ -56,6 +64,7 @@ app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 // Map gRPC services
 app.MapGrpcService<SignalingServiceImpl>();
 app.MapGrpcService<AudioStreamServiceImpl>();
+app.MapGrpcHealthChecksService();
 
 // Serve static web assets (app wwwroot + _framework WASM bundle).
 // MapStaticAssets (.NET 9+) replaces UseStaticFiles for static web assets and
@@ -66,9 +75,11 @@ app.MapRazorComponents<AudioGrpc.Server.Components.App>()
    .AddInteractiveWebAssemblyRenderMode()
    .AddAdditionalAssemblies(typeof(AudioGrpc.Client._Imports).Assembly);
 
-// ── Health check endpoint ──────────────────────────────────
-// NOTE: must not be "/" — MapRazorComponents already maps the root,
-// and a duplicate "/" endpoint causes AmbiguousMatchException (500).
+// ── HTTP health check endpoint ─────────────────────────────
+// HTTP counterpart of the grpc.health.v1.Health service mapped above, for
+// plain HTTP probes. NOTE: must not be "/" — MapRazorComponents already
+// maps the root, and a duplicate "/" endpoint causes
+// AmbiguousMatchException (500).
 app.MapGet("/health", () => Results.Ok(new
 {
     status = "ok",
