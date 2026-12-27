@@ -1,6 +1,6 @@
 # 🎧 AudioGrpc
 
-**AudioGrpc** — a dual-mode audio calling app built with **.NET 11 Preview 5**, **gRPC**, and **Blazor WebAssembly**.
+**AudioGrpc** — a dual-mode audio calling app built with **.NET 11 (GA)**, **gRPC**, and **Blazor WebAssembly**.
 
 Users can choose between two audio transport modes when making a call:
 
@@ -36,7 +36,7 @@ AudioGrpc/
 
 ## Prerequisites
 
-- [.NET 11 SDK Preview 5](https://dotnet.microsoft.com/download/dotnet/11.0) (`11.0.100-preview.5.26302.115`)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) (`11.0.100` or later; pinned in `global.json` with `rollForward: latestFeature`)
 - A modern browser (Chrome, Edge, Firefox) with WebRTC support
 
 ## Quick Start
@@ -53,7 +53,9 @@ dotnet build
 dotnet run --project AudioGrpc.Server
 ```
 
-Then open the URL shown in the terminal (typically `https://localhost:5001`).
+Then open the URL shown in the terminal (`http://localhost:5199` by default, see
+`AudioGrpc.Server/Properties/launchSettings.json`). A lightweight health endpoint is
+available at `GET /health`.
 
 ## Usage
 
@@ -92,9 +94,21 @@ service AudioStream {
 
 ## Tech Stack
 
-- **.NET 11 Preview 5** — target framework `net11.0`
+- **.NET 11 (GA)** — target framework `net11.0`, SDK pinned via `global.json`
 - **ASP.NET Core gRPC** — server-side gRPC services
 - **gRPC-Web** — browser-to-server gRPC via `Grpc.Net.Client.Web`
 - **Blazor WebAssembly** — interactive SPA frontend
 - **WebRTC API** — browser peer-to-peer audio (via JS interop)
 - **MediaRecorder API** — browser audio capture (for gRPC audio mode)
+
+## .NET 11 Upgrade Notes
+
+- Blazor hosting follows the .NET 8+ "Blazor Web App" model: the server's `App.razor`
+  is the root component (`MapRazorComponents`), the client `Program.cs` registers only
+  services, and `App.razor` uses `<BasePath />`, `<ResourcePreloader />`, `<ImportMap />`
+  and `@Assets[...]` for fingerprinted static assets.
+- `app.MapStaticAssets()` (instead of `UseStaticFiles`) serves the `_framework` WASM
+  bundle in every environment; `dotnet run` uses the Development environment from
+  `launchSettings.json`.
+- WASM assemblies are shipped as `.wasm` files by the .NET 11 SDK; no
+  `blazor.boot.json`/`_framework/*.dll` routes exist anymore.

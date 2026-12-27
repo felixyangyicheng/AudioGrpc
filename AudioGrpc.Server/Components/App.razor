@@ -4,17 +4,19 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <base href="/" />
-    <link rel="stylesheet" href="css/app.css" />
+    <BasePath />
+    <ResourcePreloader />
+    <link rel="stylesheet" href="@Assets["css/app.css"]" />
     <link rel="icon" type="image/png" href="favicon.png" />
     <HeadOutlet />
+    <ImportMap />
 </head>
 
 <body>
     <Routes />
-    <script src="_framework/blazor.web.js"></script>
-    <script src="js/webrtcInterop.js"></script>
-    <script src="js/audioRecorder.js"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+    <script src="@Assets["js/webrtcInterop.js"]"></script>
+    <script src="@Assets["js/audioRecorder.js"]"></script>
 </body>
 
 </html>

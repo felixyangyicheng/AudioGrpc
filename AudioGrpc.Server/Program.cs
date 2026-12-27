@@ -35,13 +35,23 @@ app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 app.MapGrpcService<SignalingServiceImpl>();
 app.MapGrpcService<AudioStreamServiceImpl>();
 
-// Serve Blazor static assets + fallback
-app.UseStaticFiles();
+// Serve static web assets (app wwwroot + _framework WASM bundle).
+// MapStaticAssets (.NET 9+) replaces UseStaticFiles for static web assets and
+// works in all environments; UseStaticFiles alone does not serve the
+// _framework assets produced by the Blazor WebAssembly client in Production.
+app.MapStaticAssets();
 app.MapRazorComponents<AudioGrpc.Server.Components.App>()
    .AddInteractiveWebAssemblyRenderMode()
    .AddAdditionalAssemblies(typeof(AudioGrpc.Client._Imports).Assembly);
 
-// ── Optional: gRPC health check endpoint ───────────────────
-app.MapGet("/", () => "AudioGrpc server is running. Use a gRPC client or Blazor frontend.");
+// ── Health check endpoint ──────────────────────────────────
+// NOTE: must not be "/" — MapRazorComponents already maps the root,
+// and a duplicate "/" endpoint causes AmbiguousMatchException (500).
+app.MapGet("/health", () => Results.Ok(new
+{
+    status = "ok",
+    service = "AudioGrpc",
+    users = app.Services.GetRequiredService<CallStateManager>().GetAllUsers().Count
+}));
 
 app.Run();
