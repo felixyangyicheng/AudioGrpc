@@ -24,6 +24,7 @@ public class GrpcSignalingService : IAsyncDisposable
     public event Action<CallResult>? OnCallResult;
     public event Action<SignalData>? OnSignalReceived;
     public event Action<CallEnded>? OnCallEnded;
+    public event Action<AudioStreamReady>? OnAudioStreamReady;
 
     public string UserId => _userId;
     public bool IsConnected => !string.IsNullOrEmpty(_userId);
@@ -140,28 +141,103 @@ public class GrpcSignalingService : IAsyncDisposable
 
     // ── Event Stream ────────────────────────────────────────
 
+    private static readonly TimeSpan ReconnectInitialDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ReconnectMaxDelay = TimeSpan.FromSeconds(15);
+    // A stream that ends this quickly without delivering anything means the
+    // server no longer knows this session (e.g. the user was swept as stale);
+    // re-join instead of retrying forever.
+    private static readonly TimeSpan SessionGoneThreshold = TimeSpan.FromSeconds(10);
+
     private async Task StartEventStream()
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        var delay = ReconnectInitialDelay;
 
         try
         {
-            var request = new EventStreamRequest { UserId = _userId };
-            using var stream = _client.EventStream(request, cancellationToken: _cts.Token);
-
-            await foreach (var evt in stream.ResponseStream.ReadAllAsync(_cts.Token))
+            while (!ct.IsCancellationRequested && !string.IsNullOrEmpty(_userId))
             {
-                HandleEvent(evt);
+                var attemptStart = DateTime.UtcNow;
+                var receivedAny = false;
+                var streamEndedCleanly = false;
+
+                try
+                {
+                    var request = new EventStreamRequest { UserId = _userId };
+                    using var stream = _client.EventStream(request, cancellationToken: ct);
+
+                    await foreach (var evt in stream.ResponseStream.ReadAllAsync(ct))
+                    {
+                        receivedAny = true;
+                        delay = ReconnectInitialDelay; // healthy stream — reset backoff
+                        HandleEvent(evt);
+                    }
+
+                    streamEndedCleanly = true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break; // intentional shutdown (Leave/Dispose)
+                }
+                catch (Exception ex)
+                {
+                    if (ct.IsCancellationRequested || string.IsNullOrEmpty(_userId)) break;
+                    _logger.LogWarning(ex, "Event stream error; reconnecting in {Delay}", delay);
+                }
+
+                if (ct.IsCancellationRequested || string.IsNullOrEmpty(_userId)) break;
+
+                // Stream ended without an error (server returned). If nothing
+                // arrived and it ended almost immediately, the server dropped
+                // our session — re-join with a fresh user id.
+                if (streamEndedCleanly && !receivedAny &&
+                    DateTime.UtcNow - attemptStart < SessionGoneThreshold)
+                {
+                    _logger.LogWarning("Event stream session gone for {UserId}; re-joining", _userId);
+                    var rejoined = await TryRejoinAsync();
+                    if (!rejoined) break;
+                    continue;
+                }
+
+                try
+                {
+                    await Task.Delay(delay, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                delay = TimeSpan.FromMilliseconds(
+                    Math.Min(delay.TotalMilliseconds * 2, ReconnectMaxDelay.TotalMilliseconds));
             }
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation("Event stream cancelled");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Event stream error");
+            _logger.LogError(ex, "Event stream loop fatal error");
+        }
+    }
+
+    /// <summary>
+    /// Re-acquire a user id after the server dropped our session.
+    /// Returns false when re-joining fails or we were cancelled in the meantime.
+    /// </summary>
+    private async Task<bool> TryRejoinAsync()
+    {
+        try
+        {
+            var response = await _client.JoinAsync(new JoinRequest { Username = _username });
+            _userId = response.UserId;
+            OnUserListUpdated?.Invoke(response.Users.ToList());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Re-join failed");
+            return false;
         }
     }
 
@@ -187,6 +263,10 @@ public class GrpcSignalingService : IAsyncDisposable
 
             case ServerEvent.EventOneofCase.CallEnded:
                 OnCallEnded?.Invoke(evt.CallEnded);
+                break;
+
+            case ServerEvent.EventOneofCase.AudioStreamReady:
+                OnAudioStreamReady?.Invoke(evt.AudioStreamReady);
                 break;
         }
     }
