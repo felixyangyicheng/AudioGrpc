@@ -31,17 +31,19 @@ public class CallStateManager
     private readonly ConcurrentDictionary<string, Channel<ServerEvent>> _eventChannels = new();
 
     private readonly ILogger<CallStateManager> _logger;
+    private readonly TimeProvider _time;
 
-    public CallStateManager(ILogger<CallStateManager> logger)
+    public CallStateManager(ILogger<CallStateManager> logger, TimeProvider timeProvider)
     {
         _logger = logger;
+        _time = timeProvider;
     }
 
     // ── Users ────────────────────────────────────────────────
 
     public User AddUser(string userId, string username)
     {
-        var user = new User { UserId = userId, Username = username, LastSeenUtc = DateTime.UtcNow };
+        var user = new User { UserId = userId, Username = username, LastSeenUtc = _time.GetUtcNow().UtcDateTime };
         _users.TryAdd(userId, user);
         return user;
     }
@@ -50,7 +52,7 @@ public class CallStateManager
     public void Touch(string userId)
     {
         if (_users.TryGetValue(userId, out var u))
-            u.LastSeenUtc = DateTime.UtcNow;
+            u.LastSeenUtc = _time.GetUtcNow().UtcDateTime;
     }
 
     public void RemoveUser(string userId)
@@ -75,7 +77,7 @@ public class CallStateManager
     /// </summary>
     public List<string> SweepStaleUsers()
     {
-        var cutoff = DateTime.UtcNow - UserTtl;
+        var cutoff = _time.GetUtcNow().UtcDateTime - UserTtl;
         var removed = new List<string>();
         foreach (var (id, user) in _users)
         {
@@ -98,7 +100,7 @@ public class CallStateManager
             CallerId = callerId,
             CalleeId = calleeId,
             Mode = mode,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _pendingOffers[offer.CallId] = offer;
         return offer;
@@ -110,7 +112,7 @@ public class CallStateManager
 
         // Expire offers that were never answered/declined so the dictionary
         // cannot grow without bound.
-        if (DateTime.UtcNow - o.CreatedAt > OfferTtl)
+        if (_time.GetUtcNow().UtcDateTime - o.CreatedAt > OfferTtl)
         {
             _pendingOffers.TryRemove(callId, out _);
             _logger.LogDebug("Offer {CallId} expired", callId);
@@ -134,7 +136,7 @@ public class CallStateManager
             CallId = callId,
             UserIds = userIds,
             Mode = mode,
-            StartedAt = DateTime.UtcNow
+            StartedAt = _time.GetUtcNow().UtcDateTime
         };
         _activeCalls[callId] = call;
         return call;

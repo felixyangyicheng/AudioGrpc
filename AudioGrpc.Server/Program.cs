@@ -27,6 +27,7 @@ builder.Services.AddGrpcHealthChecks()
     .AddCheck("self", () => HealthCheckResult.Healthy("AudioGrpc server is running"));
 
 builder.Services.AddSingleton<CallStateManager>();
+builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 builder.Services.AddHostedService<CallStateMaintenanceService>();
 // The audio relay keeps its stream registry in instance state, so it must be
 // a singleton (gRPC services default to transient, one instance per call).
