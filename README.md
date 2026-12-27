@@ -19,7 +19,9 @@ AudioGrpc/
 │   ├── Services/
 │   │   ├── SignalingServiceImpl.cs   # gRPC signaling service
 │   │   ├── AudioStreamServiceImpl.cs # gRPC audio relay service
-│   │   └── CallStateManager.cs       # In-memory call state
+│   │   ├── CallStateManager.cs       # In-memory call state (TTL-aware)
+│   │   ├── CallStateMaintenanceService.cs # Periodic stale-user sweep
+│   │   └── AuthTokenInterceptor.cs   # Optional bearer-token auth
 │   ├── Components/                   # Blazor server components
 │   └── wwwroot/                      # Static assets (CSS, JS interop)
 ├── AudioGrpc.Client/         # Blazor WebAssembly frontend
@@ -28,10 +30,11 @@ AudioGrpc/
 │   │   ├── GrpcAudioStreamService.cs # gRPC audio streaming client
 │   │   └── WebRTCService.cs          # Browser WebRTC JS interop
 │   └── Pages/Home.razor              # Dual-mode call UI
-└── AudioGrpc.Shared/         # Shared models + proto definitions
-    └── Protos/
-        ├── signaling.proto           # gRPC signaling contract
-        └── audiostream.proto         # gRPC audio streaming contract
+├── AudioGrpc.Shared/         # Shared models + proto definitions
+│   └── Protos/
+│       ├── signaling.proto           # gRPC signaling contract
+│       └── audiostream.proto         # gRPC audio streaming contract
+└── AudioGrpc.Tests/          # xunit tests (CallStateManager TTL/channel logic)
 ```
 
 ## Prerequisites
@@ -66,6 +69,68 @@ available at `GET /health`.
    - **🎙️ gRPC Audio** — gRPC signaling + server-relayed audio streaming
 4. The recipient sees an incoming call notification with **Accept / Decline**
 5. Enjoy the call! 🎉
+
+## Configuration
+
+Server settings live in `AudioGrpc.Server/appsettings.json` and can be overridden
+with environment variables (`AudioGrpc:Key` → `AudioGrpc__Key` in Docker/K8s):
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `AudioGrpc:AuthToken` | `""` (off) | Shared bearer token required on every gRPC call. The health service stays open for monitors. |
+| `AudioGrpc:CorsOrigins` | `""` (any) | Comma-separated allowed origins for the browser client. |
+| `AudioGrpc:MaxMessageSizeBytes` | `4194304` | gRPC request/response size cap (audio chunks are ~100 ms of Opus). |
+| `AudioGrpc:RateLimitPermitLimit` | `500` | Fixed-window rate limit permits. |
+| `AudioGrpc:RateLimitWindowSeconds` | `10` | Rate-limit window length. |
+
+When `AuthToken` is set, the WASM client must send the same token: set
+`AudioGrpc:AuthToken` in `AudioGrpc.Client/wwwroot/appsettings.json` (rebuild the
+client afterwards). An empty value on both sides keeps the original no-auth behavior.
+
+## Health & Monitoring
+
+- `GET /health` — JSON status + online user count, for plain HTTP probes.
+- `grpc.health.v1.Health` — standard gRPC health service
+  (`Grpc.AspNetCore.HealthChecks`), for gRPC-aware load balancers and monitors.
+
+## Deployment
+
+```bash
+docker build -t audiogrpc .
+docker run -d -p 8080:8080 \
+  -e AudioGrpc__AuthToken=change-me \
+  -e AudioGrpc__CorsOrigins=https://calls.example.com \
+  audiogrpc
+```
+
+The image runs as a non-root user and listens on `$ASPNETCORE_URLS` (8080).
+CI (`.github/workflows/ci.yml`) builds, tests and publishes on every push/PR.
+
+## Scaling Notes
+
+All call state (users, offers, calls, the audio relay registry) is **in-memory and
+per-instance**. A single container handles the demo load fine. For multiple
+instances you need one of:
+
+- **Sticky sessions** — an `EventStream` is a long-lived connection anyway, so
+  pinning a client to one instance (cookie/source-IP hashing) keeps signaling and
+  audio on the same node.
+- **Distributed state** — move `CallStateManager` state to Redis (or similar) and
+  relay audio chunks across nodes (e.g. NATS/Redis pub-sub per call), or route each
+  call's participants to the same instance.
+
+Other future options: static Server-Side Rendering for the join screen (smaller
+WASM payload), and per-user authorization instead of the shared bearer token.
+
+## Testing
+
+```bash
+dotnet test
+```
+
+`AudioGrpc.Tests` covers `CallStateManager` with a fake `TimeProvider` (no sleeps):
+user lifecycle, stale-user sweeps at the TTL boundary, offer expiry, call records,
+and the bounded DropOldest event channels.
 
 ## Protocol Overview
 
@@ -112,3 +177,8 @@ service AudioStream {
   `launchSettings.json`.
 - WASM assemblies are shipped as `.wasm` files by the .NET 11 SDK; no
   `blazor.boot.json`/`_framework/*.dll` routes exist anymore.
+- After adding or changing files under a `wwwroot`, rebuild cleanly
+  (`dotnet build --no-incremental`) if the browser suddenly receives an empty
+  `appsettings.json`: the incremental build can register a gzip endpoint for a
+  new asset without emitting the `.gz` file, and browsers (which always send
+  `Accept-Encoding`) then get an empty body.

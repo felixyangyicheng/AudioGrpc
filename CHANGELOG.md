@@ -1,5 +1,60 @@
 # Changelog
 
+## [1.2.0] — 2026-12-27
+
+### ✨ Added
+- **Optional bearer-token auth** (`AudioGrpc:AuthToken`, empty = off) enforced by a
+  global gRPC interceptor; the WASM client sends the token from its own
+  `wwwroot/appsettings.json`. Verified end-to-end (match/mismatch/disabled).
+- **gRPC health service** (`grpc.health.v1.Health` via `Grpc.AspNetCore.HealthChecks`)
+  alongside the existing `GET /health` JSON endpoint.
+- **Fixed-window rate limiting** on the gRPC services
+  (`AudioGrpc:RateLimitPermitLimit` / `RateLimitWindowSeconds`, 429 on rejection);
+  health endpoints stay unlimited for monitors.
+- **Configurable CORS origins** (`AudioGrpc:CorsOrigins`; empty = any, dev default).
+- **appsettings.json** for logging levels, Kestrel limits and the `AudioGrpc` section;
+  explicit gRPC `MaxReceive/MaxSendMessageSize` (default 4 MB).
+- **xunit test project** (`AudioGrpc.Tests`, 21 tests) covering `CallStateManager`:
+  user lifecycle, TTL sweeps (fake `TimeProvider`, no sleeps), offer expiry, call
+  records and the bounded DropOldest event channels. `CallStateManager` now takes a
+  `TimeProvider` for testability.
+- **Dockerfile** (multi-stage, non-root, `aspnet:11.0`) + `.dockerignore` +
+  **GitHub Actions CI** (restore/build/test/publish + docker build on every push/PR).
+
+### 🔧 Changed
+- **Signaling UX/state**: the join screen lists *other* users only and de-duplicates
+  state checks; `EventStream` now identifies the caller via `EventStreamRequest.user_id`
+  instead of a server-side "current user" assumption.
+- **Resilient client signaling**: exponential-backoff reconnect (1s→15s), automatic
+  re-join when the server forgets the session, and an `OnAudioStreamReady` event.
+- **Resource cleanup**: `async void` event handlers replaced with guarded tasks;
+  services dispose independently; `DisposeAsync` paths are exception-safe.
+- **CallStateManager hardening**: user TTL (5 min) with a periodic
+  `CallStateMaintenanceService` sweep (swept clients self-heal via re-join),
+  pending offers expire after 120 s, event channels bounded (256, DropOldest) with
+  per-recipient broadcast error logging.
+- **Audio relay**: static dictionary + global lock replaced by a singleton service
+  with `ConcurrentDictionary` registries; chunks are forwarded by awaiting each
+  writer (natural backpressure, failed participants dropped) instead of
+  fire-and-forget tasks.
+- **Remote audio playback fixed for both modes**: gRPC mode had no `playRemoteAudio`
+  implementation at all — added MediaSource/SourceBuffer streaming playback with
+  buffer trimming; WebRTC mode now attaches the remote stream to the audio element.
+  Chunks go to JS interop as `byte[]` (no manual base64), receive loop no longer
+  wrapped in `Task.Run`.
+- **All JS interop calls guarded** (BL0016 warnings 11 → 0): WebRTC service,
+  recorder start/stop, remote playback and SDP/ICE JSON parsing degrade gracefully.
+
+### 🧹 Cleanup
+- Removed comment-only `SignalModels.cs`; added the missing `favicon.png`
+  (was a 404 on every page load); `Routes.razor` uses the template Router pattern
+  (entry assembly + `AdditionalAssemblies`).
+
+### 📝 Known issue / dev note
+- After changing `wwwroot` assets, an incremental build may serve an empty
+  `appsettings.json` to browsers (gzip endpoint registered without the `.gz`
+  file) — rebuild with `--no-incremental`. Documented in the README.
+
 ## [1.1.0] — 2026-12-27
 
 ### ⬆️ Upgraded to .NET 11 GA
