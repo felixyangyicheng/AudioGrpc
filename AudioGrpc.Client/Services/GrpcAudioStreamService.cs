@@ -46,8 +46,10 @@ public class GrpcAudioStreamService : IAsyncDisposable
         {
             _stream = _client.StreamAudio(cancellationToken: _cts.Token);
 
-            // Start reading from the server in the background
-            _ = Task.Run(() => ReceiveAudioLoop(_cts.Token));
+            // Start reading from the server in the background. No Task.Run —
+            // the loop is async and yields at the first await; the extra
+            // thread-pool hop only added latency.
+            _ = ReceiveAudioLoop(_cts.Token);
 
             _logger.LogInformation("Audio stream started for call {CallId}", callId);
             return true;
@@ -107,9 +109,13 @@ public class GrpcAudioStreamService : IAsyncDisposable
             {
                 OnRemoteAudioChunk?.Invoke(chunk);
 
-                // Play the remote audio via JS
-                var base64 = Convert.ToBase64String(chunk.AudioData.ToByteArray());
-                await _js.InvokeVoidAsync("audioRecorder.playRemoteAudio", base64, chunk.MimeType);
+                // Play the remote audio via JS. The byte[] is passed directly
+                // (previously hand-encoded to base64 in C# — the interop
+                // serializer does that anyway, costing an extra copy + string
+                // allocation per chunk). JS streams the fragments through a
+                // MediaSource SourceBuffer for gapless playback.
+                await _js.InvokeVoidAsync("audioRecorder.playRemoteAudio",
+                    chunk.AudioData.ToByteArray(), chunk.MimeType);
             }
         }
         catch (OperationCanceledException) { }
@@ -139,6 +145,7 @@ public class GrpcAudioStreamService : IAsyncDisposable
         _cts?.Cancel();
         _stream = null;
         await _js.InvokeVoidAsync("audioRecorder.stopRecording");
+        await _js.InvokeVoidAsync("audioRecorder.stopRemoteAudio");
     }
 
     public async ValueTask DisposeAsync()

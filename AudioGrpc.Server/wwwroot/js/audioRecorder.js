@@ -89,5 +89,96 @@ window.audioRecorder = {
     // ── Check if recording is active ────────────────────────
     getRecordingState() {
         return this.isRecording;
+    },
+
+    // ── Remote Audio Playback (gRPC audio mode) ─────────────────
+    // MediaRecorder emits fragmented WebM: only the first fragment carries
+    // the container header, so per-fragment decodeAudioData fails for
+    // everything after it. Use MediaSource + SourceBuffer so fragments
+    // append into one continuous, gapless stream.
+    // `data` may be a base64 string, ArrayBuffer, or Uint8Array.
+    _remote: null,
+
+    _toUint8(data) {
+        if (data instanceof Uint8Array) return data;
+        if (data instanceof ArrayBuffer) return new Uint8Array(data);
+        if (typeof data === 'string') {
+            const bin = atob(data);
+            const u8 = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+            return u8;
+        }
+        return new Uint8Array(0);
+    },
+
+    playRemoteAudio(data, mimeType) {
+        try {
+            if (!this._remote) {
+                const mediaSource = new MediaSource();
+                const audio = document.createElement('audio');
+                audio.id = 'remoteAudioGrpc';
+                audio.autoplay = true;
+                audio.style.display = 'none';
+                document.body.appendChild(audio);
+                audio.src = URL.createObjectURL(mediaSource);
+
+                const state = { mediaSource, audio, sourceBuffer: null, ready: false, queue: [] };
+                this._remote = state;
+
+                mediaSource.addEventListener('sourceopen', () => {
+                    try {
+                        const sb = mediaSource.addSourceBuffer(mimeType || 'audio/webm;codecs=opus');
+                        state.sourceBuffer = sb;
+                        state.ready = true;
+                        sb.addEventListener('updateend', () => this._flushRemote());
+                        this._flushRemote();
+                    } catch (err) {
+                        console.warn('addSourceBuffer failed:', err);
+                    }
+                });
+
+                audio.play().catch(() => { /* autoplay policy may defer */ });
+            }
+
+            this._remote.queue.push(this._toUint8(data));
+            this._flushRemote();
+        } catch (err) {
+            console.error('playRemoteAudio error:', err);
+        }
+    },
+
+    _flushRemote() {
+        const r = this._remote;
+        if (!r || !r.ready || !r.sourceBuffer || r.sourceBuffer.updating) return;
+        if (r.queue.length === 0) return;
+
+        // Trim buffered ranges older than ~30 s so memory stays bounded.
+        try {
+            const buffered = r.sourceBuffer.buffered;
+            if (buffered.length > 0 && r.audio.currentTime - buffered.start(0) > 30) {
+                r.sourceBuffer.remove(0, r.audio.currentTime - 10);
+                return; // remove() triggers updateend -> flush again
+            }
+        } catch (e) { /* ignore trim errors */ }
+
+        const next = r.queue.shift();
+        try {
+            r.sourceBuffer.appendBuffer(next);
+        } catch (err) {
+            console.warn('appendBuffer failed (quota/codec):', err);
+        }
+    },
+
+    stopRemoteAudio() {
+        const r = this._remote;
+        if (!r) return;
+        this._remote = null;
+        try {
+            r.queue.length = 0;
+            r.audio.pause();
+            if (r.mediaSource.readyState === 'open') r.mediaSource.endOfStream();
+            URL.revokeObjectURL(r.audio.src);
+            r.audio.remove();
+        } catch (e) { /* ignore cleanup errors */ }
     }
 };

@@ -97,8 +97,16 @@ window.webrtcInterop = {
         };
 
         pc.ontrack = (event) => {
-            // We'll handle remote audio element attachment from C#
-            dotNetRef.invokeMethodAsync('OnRemoteTrack', event.streams[0] ? true : false);
+            // Attach the remote stream to the audio element so it is audible.
+            const stream = event.streams[0];
+            if (stream) {
+                const el = document.getElementById('remoteAudio');
+                if (el) {
+                    el.srcObject = stream;
+                    el.play().catch(() => { /* autoplay policy may defer */ });
+                }
+            }
+            dotNetRef.invokeMethodAsync('OnRemoteTrack', stream ? true : false);
         };
     }
 };
