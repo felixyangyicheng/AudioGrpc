@@ -25,12 +25,22 @@ builder.Services.AddRazorComponents()
     .AddInteractiveWebAssemblyComponents();
 
 // ── CORS (for gRPC-Web from browser) ───────────────────────
+// AudioGrpc:CorsOrigins — comma-separated list of allowed origins.
+// Empty (the default) allows any origin, which is fine for development;
+// set explicit origins in production, e.g. "https://calls.example.com".
+var corsOrigins = (builder.Configuration["AudioGrpc:CorsOrigins"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyMethod()
+        if (corsOrigins.Length > 0)
+            policy.WithOrigins(corsOrigins);
+        else
+            policy.AllowAnyOrigin();
+
+        policy.AllowAnyMethod()
               .AllowAnyHeader();
     });
 });
