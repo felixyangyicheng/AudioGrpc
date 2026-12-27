@@ -260,9 +260,18 @@ else
     public async Task OnRemoteTrack(bool hasStream)
     {
         // Remote audio is played via the <audio id="remoteAudio"> element
+        // (webrtcInterop attaches the stream). play() can reject (autoplay
+        // policy, element missing) — guard the interop call (BL0016).
         if (hasStream)
         {
-            await JS.InvokeVoidAsync("document.getElementById('remoteAudio').play");
+            try
+            {
+                await JS.InvokeVoidAsync("document.getElementById('remoteAudio').play");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Remote audio play failed: {ex.Message}");
+            }
         }
     }
 
@@ -275,9 +284,17 @@ else
         var started = await GrpcAudio.StartStream(currentCallId, Signaling.UserId);
         if (started)
         {
-            // Start browser recording
-            await JS.InvokeVoidAsync("audioRecorder.startRecording", "audio/webm;codecs=opus",
-                DotNetObjectReference.Create(this), "OnAudioData");
+            // Start browser recording. getUserMedia can be denied or the
+            // recorder unavailable — guard the interop call (BL0016).
+            try
+            {
+                await JS.InvokeVoidAsync("audioRecorder.startRecording", "audio/webm;codecs=opus",
+                    DotNetObjectReference.Create(this), "OnAudioData");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Recorder start failed: {ex.Message}");
+            }
         }
     }
 

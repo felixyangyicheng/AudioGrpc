@@ -144,8 +144,18 @@ public class GrpcAudioStreamService : IAsyncDisposable
 
         _cts?.Cancel();
         _stream = null;
-        await _js.InvokeVoidAsync("audioRecorder.stopRecording");
-        await _js.InvokeVoidAsync("audioRecorder.stopRemoteAudio");
+
+        // JS interop can fail (disposed circuit, missing element) — guard it
+        // so cleanup always completes (BL0016).
+        try
+        {
+            await _js.InvokeVoidAsync("audioRecorder.stopRecording");
+            await _js.InvokeVoidAsync("audioRecorder.stopRemoteAudio");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error stopping audio recorder");
+        }
     }
 
     public async ValueTask DisposeAsync()

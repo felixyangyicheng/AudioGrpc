@@ -63,8 +63,12 @@ window.webrtcInterop = {
         const pc = this.peerConnections[callId];
         if (!pc) throw new Error('No peer connection for ' + callId);
 
-        const desc = JSON.parse(sdpJson);
-        await pc.setRemoteDescription(new RTCSessionDescription(desc));
+        try {
+            const desc = JSON.parse(sdpJson);
+            await pc.setRemoteDescription(new RTCSessionDescription(desc));
+        } catch (err) {
+            console.warn('setRemoteDescription failed:', err);
+        }
     },
 
     // ── Add ICE Candidate ───────────────────────────────────
@@ -72,8 +76,14 @@ window.webrtcInterop = {
         const pc = this.peerConnections[callId];
         if (!pc) return;
 
-        const candidate = JSON.parse(candidateJson);
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        try {
+            const candidate = JSON.parse(candidateJson);
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (err) {
+            // ICE candidates can arrive before the remote description or be
+            // malformed after a reconnect — non-fatal, skip them.
+            console.warn('addIceCandidate skipped:', err);
+        }
     },
 
     // ── Close Peer Connection ───────────────────────────────
