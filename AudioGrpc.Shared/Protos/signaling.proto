@@ -17,6 +17,13 @@ message JoinRequest {
   string username = 1;
 }
 
+// Request for the server-push event stream. Carries the user_id assigned
+// by Join — looking users up by username was ambiguous (duplicate names,
+// multiple tabs of the same user).
+message EventStreamRequest {
+  string user_id = 1;
+}
+
 message JoinResponse {
   string user_id = 1;
   repeated UserInfo users = 2;
@@ -133,5 +140,5 @@ service Signaling {
   rpc EndCall(EndCallRequest) returns (Empty);
 
   // Server-sent event stream (user updates, incoming calls, signals)
-  rpc EventStream(JoinRequest) returns (stream ServerEvent);
+  rpc EventStream(EventStreamRequest) returns (stream ServerEvent);
 }

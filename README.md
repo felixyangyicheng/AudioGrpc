@@ -80,7 +80,7 @@ service Signaling {
   rpc DeclineCall(AnswerCallRequest) returns (Empty);
   rpc SendSignal(SignalRequest) returns (Empty);
   rpc EndCall(EndCallRequest) returns (Empty);
-  rpc EventStream(JoinRequest) returns (stream ServerEvent);
+  rpc EventStream(EventStreamRequest) returns (stream ServerEvent);
 }
 ```
 

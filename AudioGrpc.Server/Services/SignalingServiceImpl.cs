@@ -198,17 +198,14 @@ public class SignalingServiceImpl : SignalingBase
         return new Empty();
     }
 
-    public override async Task EventStream(JoinRequest request, IServerStreamWriter<ServerEvent> responseStream, ServerCallContext context)
+    public override async Task EventStream(EventStreamRequest request, IServerStreamWriter<ServerEvent> responseStream, ServerCallContext context)
     {
-        // This method should be called AFTER Join to receive push events.
-        // We store the userId-to-channel mapping via the username as a lookup key.
-        // A simpler approach: the client calls EventStream directly as a long-lived stream.
-        // We use the username to find the user's event channel.
-
-        var user = _state.GetAllUsers().LastOrDefault(u => u.Username == request.Username);
+        // The client passes the user_id it received from Join — no username
+        // lookup needed (duplicate usernames / multiple tabs were ambiguous).
+        var user = _state.GetUser(request.UserId);
         if (user == null)
         {
-            _logger.LogWarning("EventStream: user {Username} not found", request.Username);
+            _logger.LogWarning("EventStream: user {UserId} not found", request.UserId);
             return;
         }
 
@@ -224,7 +221,7 @@ public class SignalingServiceImpl : SignalingBase
         }
         catch (OperationCanceledException)
         {
-            _logger.LogInformation("EventStream cancelled for {Username}", request.Username);
+            _logger.LogInformation("EventStream cancelled for {UserId}", request.UserId);
         }
     }
 }

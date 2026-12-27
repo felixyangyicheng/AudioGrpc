@@ -147,7 +147,7 @@ public class GrpcSignalingService : IAsyncDisposable
 
         try
         {
-            var request = new JoinRequest { Username = _username };
+            var request = new EventStreamRequest { UserId = _userId };
             using var stream = _client.EventStream(request, cancellationToken: _cts.Token);
 
             await foreach (var evt in stream.ResponseStream.ReadAllAsync(_cts.Token))
