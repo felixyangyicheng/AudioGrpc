@@ -32,20 +32,19 @@ else
             <span class="badge badge-connected">Connected as @username</span>
         </div>
 
-        @if (users.Count == 0)
+        @if (OtherUsers.Count == 0)
         {
             <p style="color:var(--text-muted);">No other users online.</p>
         }
         else
         {
             <ul class="user-list">
-                @foreach (var u in users)
+                @foreach (var u in OtherUsers)
                 {
-                    @if (u.UserId == Signaling.UserId) continue;
                     <li>
                         <span class="username">@u.Username</span>
                         <div style="display:flex; gap:0.5rem; align-items:center;">
-                            @if (currentCallState == CallState.Idle || currentCallState == CallState.Idle)
+                            @if (currentCallState == CallState.Idle)
                             {
                                 <button class="btn btn-primary btn-sm" @onclick="() => StartCall(u.UserId, CallMode.Webrtc)">
                                     📞 WebRTC
@@ -127,6 +126,12 @@ else
     // ── Fields ──────────────────────────────────────────────
     private string username = string.Empty;
     private List<UserInfo> users = new();
+
+    // Users shown in the list — the join response and user-list broadcasts
+    // include the current user, so filter self out here. (Previously the
+    // "No other users online" branch never triggered because users.Count
+    // was at least 1.)
+    private List<UserInfo> OtherUsers => users.Where(u => u.UserId != Signaling.UserId).ToList();
     private string currentCallId = string.Empty;
     private string remoteUserId = string.Empty;
     private string remoteUsername = string.Empty;
