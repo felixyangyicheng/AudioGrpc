@@ -10,32 +10,83 @@ namespace AudioGrpc.Server.Services;
 /// </summary>
 public class CallStateManager
 {
+    /// <summary>Pending offers older than this are treated as expired (never answered).</summary>
+    public static readonly TimeSpan OfferTtl = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// Users with no signaling activity for this long are swept by
+    /// <see cref="CallStateMaintenanceService"/>. A swept client recovers on
+    /// its own: its event stream is completed, it reconnects and re-joins
+    /// with a fresh user id (see GrpcSignalingService.TryRejoinAsync).
+    /// </summary>
+    public static readonly TimeSpan UserTtl = TimeSpan.FromMinutes(5);
+
     private readonly ConcurrentDictionary<string, User> _users = new();
     private readonly ConcurrentDictionary<string, CallOffer> _pendingOffers = new();
     private readonly ConcurrentDictionary<string, UserCall> _activeCalls = new();
 
-    // Event streams keyed by userId — for server->client push
+    // Event streams keyed by userId — for server->client push.
+    // Bounded with DropOldest so a stalled or slow client cannot grow the
+    // queue without limit; user-list updates are redundant (newest wins).
     private readonly ConcurrentDictionary<string, Channel<ServerEvent>> _eventChannels = new();
+
+    private readonly ILogger<CallStateManager> _logger;
+
+    public CallStateManager(ILogger<CallStateManager> logger)
+    {
+        _logger = logger;
+    }
 
     // ── Users ────────────────────────────────────────────────
 
     public User AddUser(string userId, string username)
     {
-        var user = new User { UserId = userId, Username = username };
+        var user = new User { UserId = userId, Username = username, LastSeenUtc = DateTime.UtcNow };
         _users.TryAdd(userId, user);
         return user;
+    }
+
+    /// <summary>Records activity for a user; keeps them alive in the stale-user sweep.</summary>
+    public void Touch(string userId)
+    {
+        if (_users.TryGetValue(userId, out var u))
+            u.LastSeenUtc = DateTime.UtcNow;
     }
 
     public void RemoveUser(string userId)
     {
         _users.TryRemove(userId, out _);
-        _eventChannels.TryRemove(userId, out _);
+        if (_eventChannels.TryRemove(userId, out var ch))
+        {
+            // Complete the writer so the client's EventStream finishes
+            // promptly instead of hanging until its own timeout.
+            ch.Writer.TryComplete();
+        }
     }
 
     public User? GetUser(string userId) =>
         _users.TryGetValue(userId, out var u) ? u : null;
 
     public List<User> GetAllUsers() => _users.Values.ToList();
+
+    /// <summary>
+    /// Removes users not seen for longer than <see cref="UserTtl"/>.
+    /// Returns the removed user ids (empty when nothing changed).
+    /// </summary>
+    public List<string> SweepStaleUsers()
+    {
+        var cutoff = DateTime.UtcNow - UserTtl;
+        var removed = new List<string>();
+        foreach (var (id, user) in _users)
+        {
+            if (user.LastSeenUtc < cutoff)
+            {
+                RemoveUser(id);
+                removed.Add(id);
+            }
+        }
+        return removed;
+    }
 
     // ── Call Offers ──────────────────────────────────────────
 
@@ -53,8 +104,20 @@ public class CallStateManager
         return offer;
     }
 
-    public CallOffer? GetOffer(string callId) =>
-        _pendingOffers.TryGetValue(callId, out var o) ? o : null;
+    public CallOffer? GetOffer(string callId)
+    {
+        if (!_pendingOffers.TryGetValue(callId, out var o)) return null;
+
+        // Expire offers that were never answered/declined so the dictionary
+        // cannot grow without bound.
+        if (DateTime.UtcNow - o.CreatedAt > OfferTtl)
+        {
+            _pendingOffers.TryRemove(callId, out _);
+            _logger.LogDebug("Offer {CallId} expired", callId);
+            return null;
+        }
+        return o;
+    }
 
     public CallOffer? RemoveOffer(string callId)
     {
@@ -91,8 +154,12 @@ public class CallStateManager
     public Channel<ServerEvent> GetOrCreateEventChannel(string userId)
     {
         return _eventChannels.GetOrAdd(userId, _ =>
-            Channel.CreateUnbounded<ServerEvent>(
-                new UnboundedChannelOptions { SingleReader = true, SingleWriter = false }));
+            Channel.CreateBounded<ServerEvent>(new BoundedChannelOptions(256)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.DropOldest
+            }));
     }
 
     public async Task PushEvent(string userId, ServerEvent evt)
@@ -115,7 +182,14 @@ public class CallStateManager
 
         foreach (var uid in _users.Keys)
         {
-            await PushEvent(uid, evt);
+            try
+            {
+                await PushEvent(uid, evt);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to broadcast user list to {UserId}", uid);
+            }
         }
     }
 }

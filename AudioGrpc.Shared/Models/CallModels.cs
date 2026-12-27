@@ -9,6 +9,12 @@ public class User
 {
     public string UserId { get; set; } = string.Empty;
     public string Username { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Last signaling activity. Used by the server-side stale-user sweep;
+    /// clients that were swept recover by re-joining automatically.
+    /// </summary>
+    public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
 }
 
 /// <summary>

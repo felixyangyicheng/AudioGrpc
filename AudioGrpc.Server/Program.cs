@@ -7,6 +7,7 @@ var builder = WebApplication.CreateBuilder(args);
 // ── gRPC ────────────────────────────────────────────────────
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<CallStateManager>();
+builder.Services.AddHostedService<CallStateMaintenanceService>();
 
 // ── Blazor (host the WASM client) ──────────────────────────
 builder.Services.AddRazorComponents()

@@ -44,6 +44,7 @@ public class AudioStreamServiceImpl : AudioStreamBase
                 _streams[callId] = new Dictionary<string, IAsyncStreamWriter<AudioChunk>>();
             _streams[callId][userId] = responseStream;
         }
+        _state.Touch(userId);
 
         try
         {

@@ -56,6 +56,7 @@ public class SignalingServiceImpl : SignalingBase
     {
         var caller = _state.GetUser(request.CallerId);
         var callee = _state.GetUser(request.CalleeId);
+        _state.Touch(request.CallerId);
 
         if (caller == null || callee == null)
         {
@@ -94,6 +95,7 @@ public class SignalingServiceImpl : SignalingBase
 
     public override async Task<Empty> AnswerCall(AnswerCallRequest request, ServerCallContext context)
     {
+        _state.Touch(request.UserId);
         var offer = _state.GetOffer(request.CallId);
         if (offer == null)
         {
@@ -130,6 +132,7 @@ public class SignalingServiceImpl : SignalingBase
 
     public override async Task<Empty> DeclineCall(AnswerCallRequest request, ServerCallContext context)
     {
+        _state.Touch(request.UserId);
         var offer = _state.RemoveOffer(request.CallId);
         if (offer == null)
             return new Empty();
@@ -160,6 +163,7 @@ public class SignalingServiceImpl : SignalingBase
 
     public override async Task<Empty> SendSignal(SignalRequest request, ServerCallContext context)
     {
+        _state.Touch(request.FromUserId);
         _logger.LogDebug("Signal: {Type} from {From} to {To} (call {CallId})",
             request.Data.Type, request.FromUserId, request.ToUserId, request.CallId);
 
@@ -177,6 +181,7 @@ public class SignalingServiceImpl : SignalingBase
 
     public override async Task<Empty> EndCall(EndCallRequest request, ServerCallContext context)
     {
+        _state.Touch(request.UserId);
         var call = _state.RemoveCall(request.CallId);
         if (call == null)
             return new Empty();
@@ -208,6 +213,7 @@ public class SignalingServiceImpl : SignalingBase
             _logger.LogWarning("EventStream: user {UserId} not found", request.UserId);
             return;
         }
+        _state.Touch(request.UserId);
 
         var channel = _state.GetOrCreateEventChannel(user.UserId);
         var reader = channel.Reader;
