@@ -1,6 +1,7 @@
 using AudioGrpc.Server.Services;
 using AudioGrpc.Shared.Protos;
 using Grpc.AspNetCore.Web;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -27,6 +28,23 @@ builder.Services.AddHostedService<CallStateMaintenanceService>();
 // The audio relay keeps its stream registry in instance state, so it must be
 // a singleton (gRPC services default to transient, one instance per call).
 builder.Services.AddSingleton<AudioStreamServiceImpl>();
+
+// ── Rate limiting ───────────────────────────────────────────
+// Fixed-window guard against runaway clients (reconnect storms, ICE
+// candidate floods). Streaming calls count as one request each.
+// Config: AudioGrpc:RateLimitPermitLimit / RateLimitWindowSeconds.
+var rateLimitPermits = builder.Configuration.GetValue("AudioGrpc:RateLimitPermitLimit", 500);
+var rateLimitWindowSeconds = builder.Configuration.GetValue("AudioGrpc:RateLimitWindowSeconds", 10);
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddFixedWindowLimiter("audio-grpc", o =>
+    {
+        o.PermitLimit = rateLimitPermits;
+        o.Window = TimeSpan.FromSeconds(rateLimitWindowSeconds);
+    });
+});
 
 // ── Blazor (host the WASM client) ──────────────────────────
 builder.Services.AddRazorComponents()
@@ -61,9 +79,11 @@ app.UseCors();
 // Enable gRPC-Web
 app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
 
+app.UseRateLimiter();
+
 // Map gRPC services
-app.MapGrpcService<SignalingServiceImpl>();
-app.MapGrpcService<AudioStreamServiceImpl>();
+app.MapGrpcService<SignalingServiceImpl>().RequireRateLimiting("audio-grpc");
+app.MapGrpcService<AudioStreamServiceImpl>().RequireRateLimiting("audio-grpc");
 app.MapGrpcHealthChecksService();
 
 // Serve static web assets (app wwwroot + _framework WASM bundle).
