@@ -1,5 +1,5 @@
+using System.Collections.Concurrent;
 using Grpc.Core;
-using AudioGrpc.Server.Services;
 using AudioGrpc.Shared.Protos;
 using static AudioGrpc.Shared.Protos.AudioStream;
 
@@ -7,14 +7,17 @@ namespace AudioGrpc.Server.Services;
 
 /// <summary>
 /// gRPC audio streaming service — relays audio chunks between call participants.
+/// Registered as a singleton (see Program.cs) so the stream registry lives in
+/// the service instead of a static field; it is thread-safe across calls.
 /// </summary>
 public class AudioStreamServiceImpl : AudioStreamBase
 {
     private readonly CallStateManager _state;
     private readonly ILogger<AudioStreamServiceImpl> _logger;
 
-    // Active audio streams: callId -> (userId -> IServerStreamWriter)
-    private static readonly Dictionary<string, Dictionary<string, IAsyncStreamWriter<AudioChunk>>> _streams = new();
+    // Active audio streams: callId -> (userId -> response writer).
+    // Concurrent dictionaries avoid a global lock on the per-chunk hot path.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>> _streams = new();
 
     public AudioStreamServiceImpl(CallStateManager state, ILogger<AudioStreamServiceImpl> logger)
     {
@@ -38,12 +41,9 @@ public class AudioStreamServiceImpl : AudioStreamBase
         _logger.LogInformation("AudioStream: user {UserId} joining call {CallId}", userId, callId);
 
         // Register this user's stream writer
-        lock (_streams)
-        {
-            if (!_streams.ContainsKey(callId))
-                _streams[callId] = new Dictionary<string, IAsyncStreamWriter<AudioChunk>>();
-            _streams[callId][userId] = responseStream;
-        }
+        var participants = _streams.GetOrAdd(callId,
+            _ => new ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>());
+        participants[userId] = responseStream;
         _state.Touch(userId);
 
         try
@@ -65,43 +65,42 @@ public class AudioStreamServiceImpl : AudioStreamBase
         }
         finally
         {
-            lock (_streams)
+            participants.TryRemove(userId, out _);
+
+            // Drop the call entry when the last participant leaves — remove
+            // only this exact dictionary instance so a concurrent re-join is
+            // not lost.
+            if (participants.IsEmpty)
             {
-                if (_streams.TryGetValue(callId, out var participants))
-                {
-                    participants.Remove(userId);
-                    if (participants.Count == 0)
-                        _streams.Remove(callId);
-                }
+                ((ICollection<KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>>)_streams)
+                    .Remove(new KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>(callId, participants));
             }
+
             _logger.LogInformation("AudioStream: user {UserId} left call {CallId}", userId, callId);
         }
     }
 
     private async Task ForwardAudioChunk(AudioChunk chunk, string fromUserId, string callId)
     {
-        lock (_streams)
+        if (!_streams.TryGetValue(callId, out var participants))
+            return;
+
+        // Await the writes instead of fire-and-forget: the sender gets natural
+        // backpressure (a slow receiver slows the relay instead of piling up
+        // unbounded tasks) and write failures surface immediately. Chunks are
+        // small (~100 ms of audio) so the added latency is bounded.
+        foreach (var (uid, writer) in participants)
         {
-            if (!_streams.TryGetValue(callId, out var participants))
-                return;
+            if (uid == fromUserId) continue;
 
-            var tasks = new List<Task>();
-            foreach (var (uid, writer) in participants)
+            try
             {
-                if (uid != fromUserId)
-                {
-                    tasks.Add(writer.WriteAsync(chunk));
-                }
+                await writer.WriteAsync(chunk);
             }
-
-            if (tasks.Count > 0)
+            catch (Exception ex)
             {
-                // Fire-and-forget is intentional: don't block the sender
-                _ = Task.WhenAll(tasks).ContinueWith(t =>
-                {
-                    if (t.IsFaulted)
-                        _logger.LogWarning(t.Exception, "Error forwarding audio chunk");
-                });
+                _logger.LogWarning(ex, "Failed to forward audio chunk to {UserId} in call {CallId}; dropping participant", uid, callId);
+                participants.TryRemove(uid, out _);
             }
         }
     }

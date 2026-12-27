@@ -8,6 +8,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddGrpc();
 builder.Services.AddSingleton<CallStateManager>();
 builder.Services.AddHostedService<CallStateMaintenanceService>();
+// The audio relay keeps its stream registry in instance state, so it must be
+// a singleton (gRPC services default to transient, one instance per call).
+builder.Services.AddSingleton<AudioStreamServiceImpl>();
 
 // ── Blazor (host the WASM client) ──────────────────────────
 builder.Services.AddRazorComponents()
