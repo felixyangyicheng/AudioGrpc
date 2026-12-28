@@ -269,7 +269,7 @@ else
         if (isCaller)
         {
             var offer = await WebRTC.CreateOffer(currentCallId);
-            await Signaling.SendSignal(currentCallId, remoteUserId, "offer", offer);
+            await Signaling.SendSignal(currentCallId, remoteUserId, "offer", offer ?? string.Empty);
         }
     }
 
@@ -398,7 +398,7 @@ else
                 case "offer":
                     await WebRTC.SetRemoteDescription(currentCallId, signal.Payload);
                     var answer = await WebRTC.CreateAnswer(currentCallId);
-                    await Signaling.SendSignal(currentCallId, remoteUserId, "answer", answer);
+                    await Signaling.SendSignal(currentCallId, remoteUserId, "answer", answer ?? string.Empty);
                     break;
 
                 case "answer":
