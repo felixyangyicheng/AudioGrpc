@@ -4,33 +4,61 @@ using Grpc.Core.Interceptors;
 namespace AudioGrpc.Server.Services;
 
 /// <summary>
-/// Enforces a shared bearer token on all gRPC calls when
-/// <c>AudioGrpc:AuthToken</c> is configured. Empty (the default) disables
-/// authentication. The health-check method is always allowed so monitors
-/// keep working without a token.
+/// Enforces authentication on all gRPC calls. Three modes, in priority order:
+/// <list type="number">
+/// <item><description><c>AudioGrpc:Jwt:SigningKey</c> set — every call must
+/// carry a valid, unexpired session JWT from <c>POST /auth/token</c>
+/// (per-session identity, automatic expiry).</description></item>
+/// <item><description><c>AudioGrpc:AuthToken</c> set — shared bearer secret
+/// (simple deployment secret, visible to every client).</description></item>
+/// <item><description>Neither set — open access (development default).</description></item>
+/// </list>
+/// The health-check method is always allowed so monitors keep working.
 /// </summary>
 public class AuthTokenInterceptor : Interceptor
 {
     private const string HealthCheckMethod = "/grpc.health.v1.Health/Check";
 
-    private readonly string _token;
+    private readonly string _sharedToken;
+    private readonly string _jwtSigningKey;
     private readonly ILogger<AuthTokenInterceptor> _logger;
 
     public AuthTokenInterceptor(IConfiguration configuration, ILogger<AuthTokenInterceptor> logger)
     {
-        _token = configuration["AudioGrpc:AuthToken"] ?? string.Empty;
+        _sharedToken = configuration["AudioGrpc:AuthToken"] ?? string.Empty;
+        _jwtSigningKey = configuration["AudioGrpc:Jwt:SigningKey"] ?? string.Empty;
         _logger = logger;
-        _logger.LogInformation("AuthTokenInterceptor initialized. Auth enabled: {Enabled}", !string.IsNullOrEmpty(_token));
+
+        _logger.LogInformation("gRPC auth mode: {Mode}",
+            !string.IsNullOrEmpty(_jwtSigningKey) ? "JWT session tokens"
+            : !string.IsNullOrEmpty(_sharedToken) ? "shared bearer token"
+            : "open");
     }
 
     private bool IsAuthorized(ServerCallContext context)
     {
-        if (string.IsNullOrEmpty(_token)) return true; // auth disabled
         if (context.Method == HealthCheckMethod) return true;
 
         var header = context.RequestHeaders.GetValue("authorization");
-        _logger.LogDebug("Auth check for {Method}: header={Header}", context.Method, header);
-        return header == $"Bearer {_token}";
+
+        if (!string.IsNullOrEmpty(_jwtSigningKey))
+        {
+            if (header is null)
+            {
+                _logger.LogDebug("Auth check for {Method}: missing authorization header", context.Method);
+                return false;
+            }
+            var valid = JwtSession.Validate(header, _jwtSigningKey, DateTimeOffset.UtcNow, out var reason);
+            if (!valid) _logger.LogDebug("Auth check for {Method} rejected: {Reason}", context.Method, reason);
+            return valid;
+        }
+
+        if (!string.IsNullOrEmpty(_sharedToken))
+        {
+            return header == $"Bearer {_sharedToken}";
+        }
+
+        return true; // open mode
     }
 
     private void ThrowIfUnauthorized(ServerCallContext context)

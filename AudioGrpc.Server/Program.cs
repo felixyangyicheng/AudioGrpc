@@ -136,6 +136,26 @@ app.MapRazorComponents<AudioGrpc.Server.Components.App>()
    .AddInteractiveWebAssemblyRenderMode()
    .AddAdditionalAssemblies(typeof(AudioGrpc.Client._Imports).Assembly);
 
+// ── JWT session token endpoint (optional per-session auth) ──
+// When AudioGrpc:Jwt:SigningKey is set, the AuthTokenInterceptor requires a
+// valid session JWT on every gRPC call; browsers obtain one here. The client
+// auto-detects this endpoint (404/503 = not in JWT mode) and needs no extra
+// configuration beyond the shared signing key.
+var jwtSigningKey = builder.Configuration["AudioGrpc:Jwt:SigningKey"] ?? string.Empty;
+if (!string.IsNullOrWhiteSpace(jwtSigningKey))
+{
+    var jwtLifetimeHours = builder.Configuration.GetValue("AudioGrpc:Jwt:LifetimeHours", 8);
+
+    app.MapPost("/auth/token", () =>
+    {
+        var (token, expiresAtUtc) = JwtSession.Issue(
+            jwtSigningKey, DateTimeOffset.UtcNow, TimeSpan.FromHours(jwtLifetimeHours));
+        return Results.Json(new { token, expiresAtUtc });
+    });
+
+    app.Logger.LogInformation("JWT session auth enabled (token lifetime {Hours}h)", jwtLifetimeHours);
+}
+
 // ── HTTP health check endpoint ─────────────────────────────
 // HTTP counterpart of the grpc.health.v1.Health service mapped above, for
 // plain HTTP probes. NOTE: must not be "/" — MapRazorComponents already

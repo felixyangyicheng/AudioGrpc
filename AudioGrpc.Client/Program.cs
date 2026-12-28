@@ -46,4 +46,17 @@ builder.Services.AddScoped<GrpcSignalingService>();
 builder.Services.AddScoped<WebRTCService>();
 builder.Services.AddScoped<GrpcAudioStreamService>();
 
-await builder.Build().RunAsync();
+// JWT session auth (optional): keeps the shared HttpClient's authorization
+// header fresh from the server's /auth/token endpoint. No-op when the server
+// is not in JWT mode (shared AuthToken / open auth then apply).
+builder.Services.AddSingleton(httpClient);
+builder.Services.AddSingleton<SessionTokenProvider>();
+
+var app = builder.Build();
+
+// Warm up the session token before the first gRPC call. Degrades gracefully
+// when the server is unreachable — the refresh loop keeps retrying.
+var sessionTokens = app.Services.GetRequiredService<SessionTokenProvider>();
+await sessionTokens.WarmUpAsync();
+
+await app.RunAsync();

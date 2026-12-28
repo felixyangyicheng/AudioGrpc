@@ -78,6 +78,8 @@ with environment variables (`AudioGrpc:Key` → `AudioGrpc__Key` in Docker/K8s):
 | Key | Default | Description |
 |-----|---------|-------------|
 | `AudioGrpc:AuthToken` | `""` (off) | Shared bearer token required on every gRPC call. The health service stays open for monitors. |
+| `AudioGrpc:Jwt:SigningKey` | `""` (off) | **Per-session JWT auth (takes priority over AuthToken).** When set, every gRPC call must carry an expiring session token from `POST /auth/token`; browsers fetch and auto-refresh it with no client configuration. Rotating the key invalidates all sessions. |
+| `AudioGrpc:Jwt:LifetimeHours` | `8` | Session token lifetime in JWT mode. |
 | `AudioGrpc:CorsOrigins` | `""` (any) | Comma-separated allowed origins for the browser client. |
 | `AudioGrpc:MaxMessageSizeBytes` | `4194304` | gRPC request/response size cap (audio chunks are ~100 ms of Opus). |
 | `AudioGrpc:RateLimitPermitLimit` | `500` | Fixed-window rate limit permits. |
@@ -86,6 +88,8 @@ with environment variables (`AudioGrpc:Key` → `AudioGrpc__Key` in Docker/K8s):
 When `AuthToken` is set, the WASM client must send the same token: set
 `AudioGrpc:AuthToken` in `AudioGrpc.Client/wwwroot/appsettings.json` (rebuild the
 client afterwards). An empty value on both sides keeps the original no-auth behavior.
+In JWT mode the client needs no configuration — it discovers `POST /auth/token`
+automatically and keeps the authorization header fresh.
 
 The same client file configures WebRTC ICE servers (`AudioGrpc:IceServers` — an
 array of `{ urls, username, credential }` objects; STUN and/or TURN). An empty
