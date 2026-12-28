@@ -209,6 +209,22 @@ public class SignalingServiceImpl : SignalingBase
     public override async Task<Empty> SendSignal(SignalRequest request, ServerCallContext context)
     {
         await _state.TouchAsync(request.FromUserId);
+
+        // Signals are only meaningful inside an active call: the sender and
+        // receiver must both be participants of the call. Anything else is
+        // rejected instead of being relayed to an arbitrary user.
+        var call = await _state.GetCallAsync(request.CallId);
+        if (call == null)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound,
+                $"Call {request.CallId} not found."));
+        }
+        if (!call.UserIds.Contains(request.FromUserId) || !call.UserIds.Contains(request.ToUserId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Signal sender and receiver must be participants of the call."));
+        }
+
         _logger.LogDebug("Signal: {Type} from {From} to {To} (call {CallId})",
             request.Data.Type, request.FromUserId, request.ToUserId, request.CallId);
 

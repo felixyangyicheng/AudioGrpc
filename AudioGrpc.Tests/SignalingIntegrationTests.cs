@@ -212,9 +212,24 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal(ServerEvent.EventOneofCase.UserListUpdate,
             (await ReadNextAsync(bobStream, bobCts.Token)).EventCase);
 
+        // Create a real active call so the signal passes the participant check.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
         await _client.SendSignalAsync(new SignalRequest
         {
-            CallId = "call-1",
+            CallId = call.CallId,
             FromUserId = aliceId,
             ToUserId = bobId,
             Data = new SignalData { Type = "offer", Payload = "{\"sdp\":\"x\"}" }
