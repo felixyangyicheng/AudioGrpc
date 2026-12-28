@@ -1,5 +1,6 @@
-using System.Threading.Channels;
+using AudioGrpc.Server.Abstractions;
 using AudioGrpc.Server.Services;
+using AudioGrpc.Server.Services.InMemory;
 using AudioGrpc.Shared.Protos;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -7,155 +8,156 @@ using Xunit;
 namespace AudioGrpc.Tests;
 
 /// <summary>
-/// Unit tests for <see cref="CallStateManager"/>: user lifecycle, TTL sweeps,
-/// offer expiry, call records and the bounded server-push event channels.
-/// Time is controlled with <see cref="FakeTimeProvider"/> — no sleeps.
+/// Unit tests for the <see cref="CallStateManager"/> facade over the
+/// in-memory store: user lifecycle, TTL sweeps, offer expiry and call
+/// records. Time is controlled with <see cref="FakeTimeProvider"/> — no sleeps.
+/// Realtime-bus behaviour (bounded channels, delivery) lives in
+/// <see cref="RealtimeBusTests"/>.
 /// </summary>
 public class CallStateManagerTests
 {
     private static (CallStateManager state, FakeTimeProvider time) CreateState()
     {
         var time = new FakeTimeProvider();
-        var state = new CallStateManager(NullLogger<CallStateManager>.Instance, time);
+        var state = new CallStateManager(
+            new InMemoryCallStateStore(time),
+            new InMemoryRealtimeBus());
         return (state, time);
     }
 
     // ── User lifecycle ───────────────────────────────────────
 
     [Fact]
-    public void AddUser_StoredAndRetrievable()
+    public async Task AddUser_StoredAndRetrievable()
     {
         var (state, _) = CreateState();
 
-        var user = state.AddUser("u1", "alice");
+        var user = await state.AddUserAsync("u1", "alice");
 
         Assert.Equal("u1", user.UserId);
-        Assert.Same(user, state.GetUser("u1"));
-        Assert.Contains(state.GetAllUsers(), u => u.UserId == "u1");
+        Assert.Same(user, await state.GetUserAsync("u1"));
+        Assert.Contains(await state.GetAllUsersAsync(), u => u.UserId == "u1");
     }
 
     [Fact]
-    public void AddUser_DuplicateIdKeepsFirst()
+    public async Task AddUser_DuplicateIdKeepsFirst()
     {
         var (state, _) = CreateState();
-        state.AddUser("u1", "alice");
+        await state.AddUserAsync("u1", "alice");
 
-        state.AddUser("u1", "bob");
+        await state.AddUserAsync("u1", "bob");
 
-        Assert.Equal("alice", state.GetUser("u1")!.Username);
+        Assert.Equal("alice", (await state.GetUserAsync("u1"))!.Username);
     }
 
     [Fact]
-    public void GetUser_UnknownReturnsNull()
+    public async Task GetUser_UnknownReturnsNull()
     {
         var (state, _) = CreateState();
-        Assert.Null(state.GetUser("nobody"));
+        Assert.Null(await state.GetUserAsync("nobody"));
     }
 
     [Fact]
-    public void Touch_UpdatesLastSeen()
+    public async Task Touch_UpdatesLastSeen()
     {
         var (state, time) = CreateState();
-        state.AddUser("u1", "alice");
-        var firstSeen = state.GetUser("u1")!.LastSeenUtc;
+        await state.AddUserAsync("u1", "alice");
+        var firstSeen = (await state.GetUserAsync("u1"))!.LastSeenUtc;
 
         time.Advance(TimeSpan.FromMinutes(1));
-        state.Touch("u1");
+        await state.TouchAsync("u1");
 
-        Assert.True(state.GetUser("u1")!.LastSeenUtc > firstSeen);
+        Assert.True((await state.GetUserAsync("u1"))!.LastSeenUtc > firstSeen);
     }
 
     [Fact]
-    public void Touch_UnknownUserIsNoOp()
+    public async Task Touch_UnknownUserIsNoOp()
     {
         var (state, _) = CreateState();
-        state.Touch("nobody"); // must not throw
+        await state.TouchAsync("nobody"); // must not throw
     }
 
     [Fact]
-    public void RemoveUser_DeletesUserAndCompletesChannel()
+    public async Task RemoveUser_DeletesUser()
     {
         var (state, _) = CreateState();
-        state.AddUser("u1", "alice");
-        var channel = state.GetOrCreateEventChannel("u1");
+        await state.AddUserAsync("u1", "alice");
 
-        state.RemoveUser("u1");
+        await state.RemoveUserAsync("u1");
 
-        Assert.Null(state.GetUser("u1"));
-        // The completed writer makes the client's EventStream finish promptly.
-        Assert.True(channel.Reader.Completion.IsCompleted);
+        Assert.Null(await state.GetUserAsync("u1"));
     }
 
     // ── Stale-user sweep ─────────────────────────────────────
 
     [Fact]
-    public void Sweep_RemovesUsersIdleLongerThanTtl()
+    public async Task Sweep_RemovesUsersIdleLongerThanTtl()
     {
         var (state, time) = CreateState();
-        state.AddUser("u1", "alice");
-        state.AddUser("u2", "bob");
+        await state.AddUserAsync("u1", "alice");
+        await state.AddUserAsync("u2", "bob");
 
-        time.Advance(CallStateManager.UserTtl + TimeSpan.FromSeconds(1));
-        var removed = state.SweepStaleUsers();
+        time.Advance(CallStateLimits.UserTtl + TimeSpan.FromSeconds(1));
+        var removed = await state.SweepStaleUsersAsync();
 
         Assert.Equal(new[] { "u1", "u2" }, removed.OrderBy(x => x, StringComparer.Ordinal));
-        Assert.Empty(state.GetAllUsers());
+        Assert.Empty(await state.GetAllUsersAsync());
     }
 
     [Fact]
-    public void Sweep_KeepsRecentlyTouchedUsers()
+    public async Task Sweep_KeepsRecentlyTouchedUsers()
     {
         var (state, time) = CreateState();
-        state.AddUser("u1", "alice");
+        await state.AddUserAsync("u1", "alice");
 
-        time.Advance(CallStateManager.UserTtl);
-        state.Touch("u1"); // activity resets the TTL clock
-        time.Advance(CallStateManager.UserTtl - TimeSpan.FromSeconds(30));
+        time.Advance(CallStateLimits.UserTtl);
+        await state.TouchAsync("u1"); // activity resets the TTL clock
+        time.Advance(CallStateLimits.UserTtl - TimeSpan.FromSeconds(30));
 
-        var removed = state.SweepStaleUsers();
+        var removed = await state.SweepStaleUsersAsync();
 
         Assert.Empty(removed);
-        Assert.NotNull(state.GetUser("u1"));
+        Assert.NotNull(await state.GetUserAsync("u1"));
     }
 
     [Fact]
-    public void Sweep_KeepsUserExactlyAtTtlBoundary()
+    public async Task Sweep_KeepsUserExactlyAtTtlBoundary()
     {
         var (state, time) = CreateState();
-        state.AddUser("u1", "alice");
+        await state.AddUserAsync("u1", "alice");
 
-        time.Advance(CallStateManager.UserTtl); // LastSeenUtc == cutoff
+        time.Advance(CallStateLimits.UserTtl); // LastSeenUtc == cutoff
 
-        Assert.Empty(state.SweepStaleUsers());
+        Assert.Empty(await state.SweepStaleUsersAsync());
     }
 
     [Fact]
-    public void Sweep_MixedIdleAndActive_OnlyRemovesIdle()
+    public async Task Sweep_MixedIdleAndActive_OnlyRemovesIdle()
     {
         var (state, time) = CreateState();
-        state.AddUser("idle", "x");
-        state.AddUser("active", "y");
+        await state.AddUserAsync("idle", "x");
+        await state.AddUserAsync("active", "y");
 
-        time.Advance(CallStateManager.UserTtl + TimeSpan.FromSeconds(1));
-        state.Touch("active");
+        time.Advance(CallStateLimits.UserTtl + TimeSpan.FromSeconds(1));
+        await state.TouchAsync("active");
         time.Advance(TimeSpan.FromSeconds(1));
 
-        var removed = state.SweepStaleUsers();
+        var removed = await state.SweepStaleUsersAsync();
 
         Assert.Equal(new[] { "idle" }, removed);
-        Assert.NotNull(state.GetUser("active"));
+        Assert.NotNull(await state.GetUserAsync("active"));
     }
 
     // ── Call offers ──────────────────────────────────────────
 
     [Fact]
-    public void Offer_CreatedAndRetrievable()
+    public async Task Offer_CreatedAndRetrievable()
     {
         var (state, _) = CreateState();
 
-        var offer = state.CreateOffer("u1", "u2", CallMode.Webrtc);
+        var offer = await state.CreateOfferAsync("u1", "u2", CallMode.Webrtc);
 
-        var got = state.GetOffer(offer.CallId);
+        var got = await state.GetOfferAsync(offer.CallId);
         Assert.NotNull(got);
         Assert.Equal("u1", got!.CallerId);
         Assert.Equal("u2", got.CalleeId);
@@ -163,149 +165,55 @@ public class CallStateManagerTests
     }
 
     [Fact]
-    public void Offer_ValidWithinTtl()
+    public async Task Offer_ValidWithinTtl()
     {
         var (state, time) = CreateState();
-        var offer = state.CreateOffer("u1", "u2", CallMode.GrpcAudio);
+        var offer = await state.CreateOfferAsync("u1", "u2", CallMode.GrpcAudio);
 
-        time.Advance(CallStateManager.OfferTtl - TimeSpan.FromSeconds(1));
+        time.Advance(CallStateLimits.OfferTtl - TimeSpan.FromSeconds(1));
 
-        Assert.NotNull(state.GetOffer(offer.CallId));
+        Assert.NotNull(await state.GetOfferAsync(offer.CallId));
     }
 
     [Fact]
-    public void Offer_ExpiredAfterTtl()
+    public async Task Offer_ExpiredAfterTtl()
     {
         var (state, time) = CreateState();
-        var offer = state.CreateOffer("u1", "u2", CallMode.Webrtc);
+        var offer = await state.CreateOfferAsync("u1", "u2", CallMode.Webrtc);
 
-        time.Advance(CallStateManager.OfferTtl + TimeSpan.FromSeconds(1));
+        time.Advance(CallStateLimits.OfferTtl + TimeSpan.FromSeconds(1));
 
-        Assert.Null(state.GetOffer(offer.CallId));
+        Assert.Null(await state.GetOfferAsync(offer.CallId));
     }
 
     [Fact]
-    public void RemoveOffer_ReturnsAndDeletes()
+    public async Task RemoveOffer_ReturnsAndDeletes()
     {
         var (state, _) = CreateState();
-        var offer = state.CreateOffer("u1", "u2", CallMode.Webrtc);
+        var offer = await state.CreateOfferAsync("u1", "u2", CallMode.Webrtc);
 
-        var removed = state.RemoveOffer(offer.CallId);
+        var removed = await state.RemoveOfferAsync(offer.CallId);
 
         Assert.Same(offer, removed);
-        Assert.Null(state.GetOffer(offer.CallId));
+        Assert.Null(await state.GetOfferAsync(offer.CallId));
     }
 
     // ── Active calls ─────────────────────────────────────────
 
     [Fact]
-    public void Call_CreateGetRemove()
+    public async Task Call_CreateGetRemove()
     {
         var (state, _) = CreateState();
 
-        var call = state.CreateCall("c1", new List<string> { "u1", "u2" }, CallMode.Webrtc);
+        var call = await state.CreateCallAsync("c1", new List<string> { "u1", "u2" }, CallMode.Webrtc);
 
-        Assert.Same(call, state.GetCall("c1"));
+        Assert.Same(call, await state.GetCallAsync("c1"));
         Assert.Equal(new[] { "u1", "u2" }, call.UserIds);
 
-        var removed = state.RemoveCall("c1");
+        var removed = await state.RemoveCallAsync("c1");
 
         Assert.Same(call, removed);
-        Assert.Null(state.GetCall("c1"));
-        Assert.Null(state.RemoveCall("c1"));
-    }
-
-    // ── Event channels (server push) ─────────────────────────
-
-    [Fact]
-    public void EventChannel_SameInstancePerUser()
-    {
-        var (state, _) = CreateState();
-
-        Assert.Same(state.GetOrCreateEventChannel("u1"), state.GetOrCreateEventChannel("u1"));
-    }
-
-    [Fact]
-    public void EventChannel_DropsOldestWhenFull()
-    {
-        var (state, _) = CreateState();
-        var channel = state.GetOrCreateEventChannel("u1");
-
-        for (int i = 0; i < 300; i++)
-        {
-            var evt = new ServerEvent { UserListUpdate = new UserListUpdate() };
-            evt.UserListUpdate.Users.Add(new UserInfo { UserId = "u" + i, Username = "user" + i });
-            // DropOldest never fails: the oldest buffered item is evicted.
-            Assert.True(channel.Writer.TryWrite(evt));
-        }
-
-        var received = new List<ServerEvent>();
-        while (channel.Reader.TryRead(out var e)) received.Add(e);
-
-        // 300 written into a 256-slot channel: the 44 oldest are gone.
-        Assert.Equal(256, received.Count);
-        Assert.Equal("user44", received[0].UserListUpdate.Users[0].Username);
-        Assert.Equal("user299", received[^1].UserListUpdate.Users[0].Username);
-    }
-
-    [Fact]
-    public async Task PushEvent_DeliversToUserChannel()
-    {
-        var (state, _) = CreateState();
-        var channel = state.GetOrCreateEventChannel("u1");
-        var evt = new ServerEvent { UserListUpdate = new UserListUpdate() };
-
-        await state.PushEvent("u1", evt);
-
-        Assert.True(channel.Reader.TryRead(out var received));
-        Assert.Same(evt, received);
-    }
-
-    [Fact]
-    public async Task PushEvent_UnknownUserIsNoOp()
-    {
-        var (state, _) = CreateState();
-        await state.PushEvent("nobody", new ServerEvent()); // must not throw
-    }
-
-    [Fact]
-    public async Task BroadcastUserList_EveryUserReceivesAllUsers()
-    {
-        var (state, _) = CreateState();
-        state.AddUser("u1", "alice");
-        state.AddUser("u2", "bob");
-        var ch1 = state.GetOrCreateEventChannel("u1");
-        var ch2 = state.GetOrCreateEventChannel("u2");
-
-        await state.BroadcastUserList();
-
-        Assert.True(ch1.Reader.TryRead(out var e1));
-        Assert.True(ch2.Reader.TryRead(out var e2));
-        Assert.Equal(new[] { "alice", "bob" },
-            e1.UserListUpdate.Users.Select(u => u.Username).OrderBy(x => x, StringComparer.Ordinal));
-        Assert.Equal(new[] { "alice", "bob" },
-            e2.UserListUpdate.Users.Select(u => u.Username).OrderBy(x => x, StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public async Task BroadcastUserList_StalledClientDoesNotBlockOthers()
-    {
-        var (state, _) = CreateState();
-        state.AddUser("u1", "alice");
-        state.AddUser("u2", "bob");
-        var ch1 = state.GetOrCreateEventChannel("u1");
-        var ch2 = state.GetOrCreateEventChannel("u2");
-
-        // Fill u1's channel past capacity without reading (stalled client).
-        for (int i = 0; i < 300; i++)
-        {
-            await state.PushEvent("u1", new ServerEvent());
-        }
-
-        await state.BroadcastUserList();
-
-        // u2 (healthy) still receives the latest broadcast.
-        Assert.True(ch2.Reader.TryRead(out var e));
-        Assert.Equal(2, e.UserListUpdate.Users.Count);
+        Assert.Null(await state.GetCallAsync("c1"));
+        Assert.Null(await state.RemoveCallAsync("c1"));
     }
 }

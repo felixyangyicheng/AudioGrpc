@@ -1,0 +1,31 @@
+# AudioGrpc — local multi-instance stack.
+#
+#   docker compose up --build              # Redis + one server
+#   docker compose up --build --scale audiogrpc=2   # two server instances
+#
+# With AudioGrpc:Redis set, server instances share call state (users,
+# offers, calls) and relay events + audio through Redis pub/sub, so any
+# number of instances can serve any number of clients. Put a load
+# balancer (e.g. nginx) in front when scaling; no sticky sessions are
+# required — state lives in Redis, not in the instance.
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  audiogrpc:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - AudioGrpc__Redis=redis:6379
+      - ASPNETCORE_ENVIRONMENT=Production
+    depends_on:
+      redis:
+        condition: service_healthy

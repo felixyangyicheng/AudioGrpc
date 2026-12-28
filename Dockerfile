@@ -30,6 +30,6 @@ ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
 
 # Configuration via environment variables, e.g.:
-#   AudioGrpc__AuthToken, AudioGrpc__CorsOrigins,
+#   AudioGrpc__AuthToken, AudioGrpc__CorsOrigins, AudioGrpc__Redis,
 #   AudioGrpc__MaxMessageSizeBytes, Logging__LogLevel__Default
 ENTRYPOINT ["dotnet", "AudioGrpc.Server.dll"]

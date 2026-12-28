@@ -1,197 +1,100 @@
-using System.Collections.Concurrent;
-using System.Threading.Channels;
+using AudioGrpc.Server.Abstractions;
 using AudioGrpc.Shared.Models;
 using AudioGrpc.Shared.Protos;
 
 namespace AudioGrpc.Server.Services;
 
 /// <summary>
-/// In-memory state for users, pending offers, and active calls.
+/// Facade over the shared call-state store (<see cref="ICallStateStore"/>)
+/// and the realtime bus (<see cref="IRealtimeBus"/>). Single-instance
+/// deployments use the in-memory implementations; multi-instance deployments
+/// point <c>AudioGrpc:Redis</c> at a shared Redis and both implementations
+/// swap underneath this facade — the gRPC services never know the difference.
 /// </summary>
 public class CallStateManager
 {
-    /// <summary>Pending offers older than this are treated as expired (never answered).</summary>
-    public static readonly TimeSpan OfferTtl = TimeSpan.FromSeconds(120);
+    private readonly ICallStateStore _store;
+    private readonly IRealtimeBus _bus;
 
-    /// <summary>
-    /// Users with no signaling activity for this long are swept by
-    /// <see cref="CallStateMaintenanceService"/>. A swept client recovers on
-    /// its own: its event stream is completed, it reconnects and re-joins
-    /// with a fresh user id (see GrpcSignalingService.TryRejoinAsync).
-    /// </summary>
-    public static readonly TimeSpan UserTtl = TimeSpan.FromMinutes(5);
-
-    private readonly ConcurrentDictionary<string, User> _users = new();
-    private readonly ConcurrentDictionary<string, CallOffer> _pendingOffers = new();
-    private readonly ConcurrentDictionary<string, UserCall> _activeCalls = new();
-
-    // Event streams keyed by userId — for server->client push.
-    // Bounded with DropOldest so a stalled or slow client cannot grow the
-    // queue without limit; user-list updates are redundant (newest wins).
-    private readonly ConcurrentDictionary<string, Channel<ServerEvent>> _eventChannels = new();
-
-    private readonly ILogger<CallStateManager> _logger;
-    private readonly TimeProvider _time;
-
-    public CallStateManager(ILogger<CallStateManager> logger, TimeProvider timeProvider)
+    public CallStateManager(ICallStateStore store, IRealtimeBus bus)
     {
-        _logger = logger;
-        _time = timeProvider;
+        _store = store;
+        _bus = bus;
     }
+
+    /// <summary>The realtime bus (event subscriptions for EventStream).</summary>
+    public IRealtimeBus Bus => _bus;
 
     // ── Users ────────────────────────────────────────────────
 
-    public User AddUser(string userId, string username)
-    {
-        var user = new User { UserId = userId, Username = username, LastSeenUtc = _time.GetUtcNow().UtcDateTime };
-        _users.TryAdd(userId, user);
-        return user;
-    }
+    public Task<User> AddUserAsync(string userId, string username) =>
+        _store.AddUserAsync(userId, username);
+
+    public Task<User?> GetUserAsync(string userId) =>
+        _store.GetUserAsync(userId);
+
+    public Task<List<User>> GetAllUsersAsync() =>
+        _store.GetAllUsersAsync();
 
     /// <summary>Records activity for a user; keeps them alive in the stale-user sweep.</summary>
-    public void Touch(string userId)
+    public Task TouchAsync(string userId) =>
+        _store.TouchUserAsync(userId);
+
+    public async Task RemoveUserAsync(string userId)
     {
-        if (_users.TryGetValue(userId, out var u))
-            u.LastSeenUtc = _time.GetUtcNow().UtcDateTime;
+        await _store.RemoveUserAsync(userId);
+        // End the user's event stream(s) so the client self-heals promptly
+        // (no-op on Redis — the heartbeat detects the removal there within
+        // one interval).
+        await _bus.CompleteUserAsync(userId);
     }
 
-    public void RemoveUser(string userId)
+    /// <summary>Removes users idle longer than the user TTL.</summary>
+    public Task<List<string>> SweepStaleUsersAsync() =>
+        _store.SweepStaleUsersAsync();
+
+    // ── Call offers ──────────────────────────────────────────
+
+    public Task<CallOffer> CreateOfferAsync(string callerId, string calleeId, CallMode mode) =>
+        _store.CreateOfferAsync(callerId, calleeId, mode);
+
+    public Task<CallOffer?> GetOfferAsync(string callId) =>
+        _store.GetOfferAsync(callId);
+
+    public Task<CallOffer?> RemoveOfferAsync(string callId) =>
+        _store.RemoveOfferAsync(callId);
+
+    // ── Active calls ─────────────────────────────────────────
+
+    public Task<UserCall> CreateCallAsync(string callId, List<string> userIds, CallMode mode) =>
+        _store.CreateUserCallAsync(callId, userIds, mode);
+
+    public Task<UserCall?> GetCallAsync(string callId) =>
+        _store.GetUserCallAsync(callId);
+
+    public Task<UserCall?> RemoveCallAsync(string callId) =>
+        _store.RemoveUserCallAsync(callId);
+
+    // ── Server-push events ───────────────────────────────────
+
+    public Task PushEventAsync(string userId, ServerEvent evt) =>
+        _bus.PublishUserEventAsync(userId, evt);
+
+    public static ServerEvent BuildUserListEvent(List<User> users)
     {
-        _users.TryRemove(userId, out _);
-        if (_eventChannels.TryRemove(userId, out var ch))
-        {
-            // Complete the writer so the client's EventStream finishes
-            // promptly instead of hanging until its own timeout.
-            ch.Writer.TryComplete();
-        }
-    }
-
-    public User? GetUser(string userId) =>
-        _users.TryGetValue(userId, out var u) ? u : null;
-
-    public List<User> GetAllUsers() => _users.Values.ToList();
-
-    /// <summary>
-    /// Removes users not seen for longer than <see cref="UserTtl"/>.
-    /// Returns the removed user ids (empty when nothing changed).
-    /// </summary>
-    public List<string> SweepStaleUsers()
-    {
-        var cutoff = _time.GetUtcNow().UtcDateTime - UserTtl;
-        var removed = new List<string>();
-        foreach (var (id, user) in _users)
-        {
-            if (user.LastSeenUtc < cutoff)
-            {
-                RemoveUser(id);
-                removed.Add(id);
-            }
-        }
-        return removed;
-    }
-
-    // ── Call Offers ──────────────────────────────────────────
-
-    public CallOffer CreateOffer(string callerId, string calleeId, CallMode mode)
-    {
-        var offer = new CallOffer
-        {
-            CallId = Guid.NewGuid().ToString("N"),
-            CallerId = callerId,
-            CalleeId = calleeId,
-            Mode = mode,
-            CreatedAt = _time.GetUtcNow().UtcDateTime
-        };
-        _pendingOffers[offer.CallId] = offer;
-        return offer;
-    }
-
-    public CallOffer? GetOffer(string callId)
-    {
-        if (!_pendingOffers.TryGetValue(callId, out var o)) return null;
-
-        // Expire offers that were never answered/declined so the dictionary
-        // cannot grow without bound.
-        if (_time.GetUtcNow().UtcDateTime - o.CreatedAt > OfferTtl)
-        {
-            _pendingOffers.TryRemove(callId, out _);
-            _logger.LogDebug("Offer {CallId} expired", callId);
-            return null;
-        }
-        return o;
-    }
-
-    public CallOffer? RemoveOffer(string callId)
-    {
-        _pendingOffers.TryRemove(callId, out var o);
-        return o;
-    }
-
-    // ── Active Calls ─────────────────────────────────────────
-
-    public UserCall CreateCall(string callId, List<string> userIds, CallMode mode)
-    {
-        var call = new UserCall
-        {
-            CallId = callId,
-            UserIds = userIds,
-            Mode = mode,
-            StartedAt = _time.GetUtcNow().UtcDateTime
-        };
-        _activeCalls[callId] = call;
-        return call;
-    }
-
-    public UserCall? GetCall(string callId) =>
-        _activeCalls.TryGetValue(callId, out var c) ? c : null;
-
-    public UserCall? RemoveCall(string callId)
-    {
-        _activeCalls.TryRemove(callId, out var c);
-        return c;
-    }
-
-    // ── Event Channels (server push) ────────────────────────
-
-    public Channel<ServerEvent> GetOrCreateEventChannel(string userId)
-    {
-        return _eventChannels.GetOrAdd(userId, _ =>
-            Channel.CreateBounded<ServerEvent>(new BoundedChannelOptions(256)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest
-            }));
-    }
-
-    public async Task PushEvent(string userId, ServerEvent evt)
-    {
-        if (_eventChannels.TryGetValue(userId, out var ch))
-        {
-            await ch.Writer.WriteAsync(evt);
-        }
-    }
-
-    public async Task BroadcastUserList()
-    {
-        var users = GetAllUsers();
-        var evt = new ServerEvent
-        {
-            UserListUpdate = new UserListUpdate()
-        };
+        var evt = new ServerEvent { UserListUpdate = new UserListUpdate() };
         evt.UserListUpdate.Users.AddRange(
             users.Select(u => new UserInfo { UserId = u.UserId, Username = u.Username }));
+        return evt;
+    }
 
-        foreach (var uid in _users.Keys)
+    public async Task BroadcastUserListAsync()
+    {
+        var users = await _store.GetAllUsersAsync();
+        var evt = BuildUserListEvent(users);
+        foreach (var user in users)
         {
-            try
-            {
-                await PushEvent(uid, evt);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to broadcast user list to {UserId}", uid);
-            }
+            await _bus.PublishUserEventAsync(user.UserId, evt);
         }
     }
 }

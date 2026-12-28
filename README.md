@@ -84,6 +84,7 @@ with environment variables (`AudioGrpc:Key` → `AudioGrpc__Key` in Docker/K8s):
 | `AudioGrpc:MaxMessageSizeBytes` | `4194304` | gRPC request/response size cap (audio chunks are ~100 ms of Opus). |
 | `AudioGrpc:RateLimitPermitLimit` | `500` | Fixed-window rate limit permits. |
 | `AudioGrpc:RateLimitWindowSeconds` | `10` | Rate-limit window length. |
+| `AudioGrpc:Redis` | `""` (in-memory) | Redis connection (`host:port` or full connection string). When set, call state (users/offers/calls) is shared and events + audio are relayed through Redis pub/sub, enabling **multiple server instances**. Empty = single-instance in-memory mode. |
 
 When `AuthToken` is set, the WASM client must send the same token: set
 `AudioGrpc:AuthToken` in `AudioGrpc.Client/wwwroot/appsettings.json` (rebuild the
@@ -133,16 +134,38 @@ CI (`.github/workflows/ci.yml`) builds, tests and publishes on every push/PR.
 
 ## Scaling Notes
 
-All call state (users, offers, calls, the audio relay registry) is **in-memory and
-per-instance**. A single container handles the demo load fine. For multiple
-instances you need one of:
+### Single instance (default)
 
-- **Sticky sessions** — an `EventStream` is a long-lived connection anyway, so
-  pinning a client to one instance (cookie/source-IP hashing) keeps signaling and
-  audio on the same node.
-- **Distributed state** — move `CallStateManager` state to Redis (or similar) and
-  relay audio chunks across nodes (e.g. NATS/Redis pub-sub per call), or route each
-  call's participants to the same instance.
+All call state (users, offers, calls) and the audio relay registry live
+**in-memory, per instance**. A single container handles the demo load fine.
+
+### Multiple instances (Redis)
+
+Set `AudioGrpc:Redis` to a Redis connection and every instance shares state
+and relays through Redis pub/sub:
+
+- **Users / offers / calls** live in Redis (ZSET + hashes with TTLs), so a
+  client connected to instance A sees users and calls created on instance B.
+- **Server-push events** (user lists, incoming calls, signals, call results)
+  are published per user; every instance holding that user's `EventStream`
+  delivers them.
+- **Audio** is published per call; every instance holding a participant of
+  the call writes the chunks to its local streams. Participants on different
+  instances hear each other.
+
+No sticky sessions are required — put any load balancer in front. The local
+stack:
+
+```bash
+docker compose up --build                    # Redis + one server
+docker compose up --build --scale audiogrpc=2  # two server instances
+```
+
+Caveats: cross-instance audio adds one Redis pub/sub hop of latency (fine
+for LAN/demo deployments); Redis pub/sub is at-most-once (a dropped chunk is
+lost — audio is loss-tolerant); Redis is a single point of failure for state
+(the app keeps running and reconnecting while Redis is unreachable, but new
+joins/calls fail until it returns).
 
 Other future options: static Server-Side Rendering for the join screen (smaller
 WASM payload), and per-user authorization instead of the shared bearer token.

@@ -18,6 +18,10 @@ public class GrpcSignalingService : IAsyncDisposable
     private string _username = string.Empty;
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _heartbeatCts;
+    // Guards TryRejoinAsync so the heartbeat and the event-stream self-heal
+    // cannot both re-join at the same time (which would register two user
+    // ids for one tab).
+    private int _rejoining;
 
     // ── Events ──────────────────────────────────────────────
     public event Action<List<UserInfo>>? OnUserListUpdated;
@@ -175,10 +179,13 @@ public class GrpcSignalingService : IAsyncDisposable
                 }
                 catch (RpcException rex) when (rex.StatusCode == StatusCode.NotFound)
                 {
-                    // Server forgot this session (sweep or restart). Recovery
-                    // belongs to the event-stream self-heal loop — do not
-                    // re-join here to avoid a duplicate join racing it.
-                    _logger.LogWarning("Heartbeat: session gone for {UserId}; event-stream self-heal will re-join", _userId);
+                    // Server forgot this session (sweep or restart). Re-join
+                    // directly: on Redis-backed multi-instance deployments the
+                    // event stream is not torn down locally, so the heartbeat
+                    // is the only detector. The guard prevents a duplicate
+                    // join if the event-stream self-heal races us.
+                    _logger.LogWarning("Heartbeat: session gone for {UserId}; re-joining", _userId);
+                    await TryRejoinAsync();
                 }
                 catch (Exception ex)
                 {
@@ -279,6 +286,10 @@ public class GrpcSignalingService : IAsyncDisposable
     /// </summary>
     private async Task<bool> TryRejoinAsync()
     {
+        // Only one re-join at a time (heartbeat and event-stream self-heal
+        // may both detect the gone session).
+        if (Interlocked.CompareExchange(ref _rejoining, 1, 0) != 0) return true;
+
         try
         {
             var response = await _client.JoinAsync(new JoinRequest { Username = _username });
@@ -290,6 +301,10 @@ public class GrpcSignalingService : IAsyncDisposable
         {
             _logger.LogWarning(ex, "Re-join failed");
             return false;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _rejoining, 0);
         }
     }
 

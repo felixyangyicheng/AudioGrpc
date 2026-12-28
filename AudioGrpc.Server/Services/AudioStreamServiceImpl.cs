@@ -1,65 +1,72 @@
 using System.Collections.Concurrent;
-using Grpc.Core;
+using AudioGrpc.Server.Abstractions;
 using AudioGrpc.Shared.Protos;
+using Grpc.Core;
 using static AudioGrpc.Shared.Protos.AudioStream;
 
 namespace AudioGrpc.Server.Services;
 
 /// <summary>
-/// gRPC audio streaming service — relays audio chunks between call participants.
-/// Registered as a singleton (see Program.cs) so the stream registry lives in
-/// the service instead of a static field; it is thread-safe across calls.
+/// Client-to-client audio relay. Chunks are published on the realtime bus
+/// (<see cref="IRealtimeBus.PublishCallAudioAsync"/>); every instance holding
+/// a participant of the call receives them and writes to its own local
+/// writers, so participants on different server instances still hear each
+/// other. The sender's own local writer is skipped via chunk.FromUserId.
 /// </summary>
 public class AudioStreamServiceImpl : AudioStreamBase
 {
     private readonly CallStateManager _state;
+    private readonly IRealtimeBus _bus;
     private readonly ILogger<AudioStreamServiceImpl> _logger;
 
-    // Active audio streams: callId -> (userId -> response writer).
-    // Concurrent dictionaries avoid a global lock on the per-chunk hot path.
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>> _streams = new();
+    // Local participants per call, this instance only. The relay registry is
+    // instance-local: cross-instance delivery happens through the bus.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>> _localParticipants = new();
 
-    public AudioStreamServiceImpl(CallStateManager state, ILogger<AudioStreamServiceImpl> logger)
+    // One audio-relay subscription per call per instance, ref-counted by the
+    // local participant count (Ensure/Release below).
+    private readonly ConcurrentDictionary<string, AudioSubscription> _audioSubscriptions = new();
+    private readonly SemaphoreSlim _subscriptionGate = new(1, 1);
+
+    public AudioStreamServiceImpl(CallStateManager state, IRealtimeBus bus, ILogger<AudioStreamServiceImpl> logger)
     {
         _state = state;
+        _bus = bus;
         _logger = logger;
     }
 
-    public override async Task StreamAudio(
-        IAsyncStreamReader<AudioChunk> requestStream,
-        IServerStreamWriter<AudioChunk> responseStream,
-        ServerCallContext context)
+    public override async Task StreamAudio(IAsyncStreamReader<AudioChunk> requestStream, IServerStreamWriter<AudioChunk> responseStream, ServerCallContext context)
     {
-        // First chunk should contain call_id and from_user_id to register
         if (!await requestStream.MoveNext(context.CancellationToken))
+        {
             return;
+        }
 
         var firstChunk = requestStream.Current;
         var callId = firstChunk.CallId;
         var userId = firstChunk.FromUserId;
 
-        _logger.LogInformation("AudioStream: user {UserId} joining call {CallId}", userId, callId);
+        _logger.LogInformation("AudioStream started: user {UserId} in call {CallId}", userId, callId);
 
-        // Register this user's stream writer
-        var participants = _streams.GetOrAdd(callId,
+        var participants = _localParticipants.GetOrAdd(callId,
             _ => new ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>());
         participants[userId] = responseStream;
-        _state.Touch(userId);
+        await _state.TouchAsync(userId);
+        await EnsureAudioSubscriptionAsync(callId);
 
         try
         {
-            // Forward the first chunk to the other participants — unless it is
-            // the empty stream-registration probe the client sends on connect.
+            // The client opens the stream with an empty registration probe
+            // chunk (no audio data); skip forwarding it. Real chunks follow.
             if (firstChunk.AudioData.Length > 0)
             {
-                await ForwardAudioChunk(firstChunk, callId, userId);
+                await _bus.PublishCallAudioAsync(callId, firstChunk);
             }
 
-            // Process subsequent chunks
             do
             {
                 var chunk = requestStream.Current;
-                await ForwardAudioChunk(chunk, callId, userId);
+                await _bus.PublishCallAudioAsync(callId, chunk);
             }
             while (await requestStream.MoveNext(context.CancellationToken));
         }
@@ -71,41 +78,79 @@ public class AudioStreamServiceImpl : AudioStreamBase
         {
             participants.TryRemove(userId, out _);
 
-            // Drop the call entry when the last participant leaves — remove
-            // only this exact dictionary instance so a concurrent re-join is
-            // not lost.
             if (participants.IsEmpty)
             {
-                ((ICollection<KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>>)_streams)
+                // Only remove the entry if it is still the same instance.
+                ((ICollection<KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>>)_localParticipants)
                     .Remove(new KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>(callId, participants));
+
+                await ReleaseAudioSubscriptionAsync(callId);
             }
 
-            _logger.LogInformation("AudioStream: user {UserId} left call {CallId}", userId, callId);
+            _logger.LogInformation("AudioStream ended: user {UserId} in call {CallId}", userId, callId);
         }
     }
 
-    private async Task ForwardAudioChunk(AudioChunk chunk, string fromUserId, string callId)
+    /// <summary>Idempotent per call: the first local participant subscribes
+    /// the instance to the call's audio channel; later ones just reuse it.</summary>
+    private async Task EnsureAudioSubscriptionAsync(string callId)
     {
-        if (!_streams.TryGetValue(callId, out var participants))
-            return;
-
-        // Await the writes instead of fire-and-forget: the sender gets natural
-        // backpressure (a slow receiver slows the relay instead of piling up
-        // unbounded tasks) and write failures surface immediately. Chunks are
-        // small (~100 ms of audio) so the added latency is bounded.
-        foreach (var (uid, writer) in participants)
+        await _subscriptionGate.WaitAsync();
+        try
         {
-            if (uid == fromUserId) continue;
+            if (_audioSubscriptions.ContainsKey(callId)) return;
 
-            try
+            var subscription = _bus.SubscribeCallAudio(callId, async chunk =>
             {
-                await writer.WriteAsync(chunk);
-            }
-            catch (Exception ex)
+                if (!_localParticipants.TryGetValue(chunk.CallId, out var participants)) return;
+
+                foreach (var (uid, writer) in participants)
+                {
+                    // Skip the sender's own local writer — their other
+                    // instances already got the chunk via the bus.
+                    if (uid == chunk.FromUserId) continue;
+
+                    try
+                    {
+                        await writer.WriteAsync(chunk);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex,
+                            "Failed to forward audio chunk to {UserId} in call {CallId}; dropping participant",
+                            uid, chunk.CallId);
+                        participants.TryRemove(uid, out _);
+                    }
+                }
+            }, CancellationToken.None);
+
+            // Gate publishing on the subscription being live so the first
+            // chunks are not lost to the SUBSCRIBE round trip (in-memory
+            // subscriptions are ready immediately).
+            await subscription.Ready;
+
+            _audioSubscriptions[callId] = subscription;
+        }
+        finally
+        {
+            _subscriptionGate.Release();
+        }
+    }
+
+    /// <summary>Called when the last local participant of a call leaves.</summary>
+    private async Task ReleaseAudioSubscriptionAsync(string callId)
+    {
+        await _subscriptionGate.WaitAsync();
+        try
+        {
+            if (_audioSubscriptions.TryRemove(callId, out var subscription))
             {
-                _logger.LogWarning(ex, "Failed to forward audio chunk to {UserId} in call {CallId}; dropping participant", uid, callId);
-                participants.TryRemove(uid, out _);
+                await subscription.DisposeAsync();
             }
+        }
+        finally
+        {
+            _subscriptionGate.Release();
         }
     }
 }

@@ -98,11 +98,11 @@ public static class AudioGrpcApplicationExtensions
         // HTTP probes. NOTE: must not be "/" — MapRazorComponents already
         // maps the root, and a duplicate "/" endpoint causes
         // AmbiguousMatchException (500).
-        app.MapGet("/health", () => Results.Ok(new
+        app.MapGet("/health", async () => Results.Ok(new
         {
             status = "ok",
             service = "AudioGrpc",
-            users = app.Services.GetRequiredService<CallStateManager>().GetAllUsers().Count
+            users = (await app.Services.GetRequiredService<CallStateManager>().GetAllUsersAsync()).Count
         }));
     }
 }

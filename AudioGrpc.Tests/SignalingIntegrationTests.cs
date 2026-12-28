@@ -75,7 +75,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         throw new TimeoutException("Stream ended before a matching event arrived.");
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Presence Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+    // ── Presence ─────────────────────────────────────────────
 
     [Fact]
     public async Task Join_ReturnsUserIdAndUserList()
@@ -119,7 +119,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal(0, count);
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Call lifecycle Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+    // ── Call lifecycle ───────────────────────────────────────
 
     [Fact]
     public async Task CallUser_RingsCallee_AnswerEndsAndCleansUp()
@@ -166,7 +166,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
             Accept = true
         });
         var state = _factory.Services.GetRequiredService<CallStateManager>();
-        Assert.NotNull(state.GetCall(call.CallId));
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
 
         // Caller is notified of the acceptance.
         var result = await ReadMatchingAsync(aliceStream,
@@ -176,7 +176,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
 
         // Caller hangs up -> call removed, callee notified.
         await _client.EndCallAsync(new EndCallRequest { CallId = call.CallId, UserId = aliceId });
-        Assert.Null(state.GetCall(call.CallId));
+        Assert.Null(await state.GetCallAsync(call.CallId));
 
         var ended = await ReadMatchingAsync(bobStream,
             e => e.EventCase == ServerEvent.EventOneofCase.CallEnded, bobCts.Token);
@@ -226,7 +226,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal("{\"sdp\":\"x\"}", signal.SignalReceived.Payload);
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Heartbeat Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+    // ── Heartbeat ────────────────────────────────────────────
 
     [Fact]
     public async Task Heartbeat_KnownUserOk_UnknownUserNotFound()
@@ -239,7 +239,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal(StatusCode.NotFound, ex.StatusCode);
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Input validation Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+    // ── Input validation ─────────────────────────────────────
 
     [Fact]
     public async Task Join_InvalidUsernames_Rejected()
@@ -255,7 +255,7 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Contains(ok.Users, u => u.Username == "alice"); // trimmed
     }
 
-    // Ã¢â€â‚¬Ã¢â€â‚¬ Auth modes Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
+    // ── Auth modes ───────────────────────────────────────────
 
     [Fact]
     public async Task SharedTokenAuth_EnforcedWhenConfigured()
@@ -315,3 +315,4 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
     }
 }
+

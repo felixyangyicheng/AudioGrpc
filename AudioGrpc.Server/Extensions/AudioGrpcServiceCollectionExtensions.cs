@@ -1,5 +1,8 @@
 using AudioGrpc.Client.Services;
+using AudioGrpc.Server.Abstractions;
 using AudioGrpc.Server.Services;
+using AudioGrpc.Server.Services.InMemory;
+using AudioGrpc.Server.Services.Redis;
 using AudioGrpc.Shared.Protos;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.RateLimiting;
@@ -26,7 +29,7 @@ public static class AudioGrpcServiceCollectionExtensions
         this IServiceCollection services, IConfiguration configuration)
     {
         AddGrpcStack(services, configuration);
-        AddCallState(services);
+        AddCallState(services, configuration);
         AddRateLimiting(services, configuration);
         AddTelemetry(services, configuration);
         AddCors(services, configuration);
@@ -59,11 +62,31 @@ public static class AudioGrpcServiceCollectionExtensions
     }
 
     // ── Call state ───────────────────────────────────────────
-    private static void AddCallState(IServiceCollection services)
+    // In-memory (default, single instance) or Redis (multi instance) via
+    // AudioGrpc:Redis. Both implementations sit behind ICallStateStore +
+    // IRealtimeBus, so the gRPC services never know which is active.
+    private static void AddCallState(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<CallStateManager>();
         services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddHostedService<CallStateMaintenanceService>();
+
+        var redisConnection = configuration["AudioGrpc:Redis"];
+        if (!string.IsNullOrWhiteSpace(redisConnection))
+        {
+            services.AddSingleton<ICallStateStore>(sp => new RedisCallStateStore(
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<RedisCallStateStore>>(),
+                redisConnection));
+            services.AddSingleton<IRealtimeBus>(sp => new RedisRealtimeBus(
+                sp.GetRequiredService<ILogger<RedisRealtimeBus>>(),
+                redisConnection));
+        }
+        else
+        {
+            services.AddSingleton<ICallStateStore, InMemoryCallStateStore>();
+            services.AddSingleton<IRealtimeBus, InMemoryRealtimeBus>();
+        }
 
         // The audio relay keeps its stream registry in instance state, so it
         // must be a singleton (gRPC services default to transient per call).

@@ -2,9 +2,12 @@ namespace AudioGrpc.Server.Services;
 
 /// <summary>
 /// Periodically sweeps stale users (no signaling activity for
-/// <see cref="CallStateManager.UserTtl"/>) and re-broadcasts the user list
-/// when membership changes. Expired call offers are cleaned lazily in
-/// <see cref="CallStateManager.GetOffer"/>.
+/// <see cref="CallStateLimits.UserTtl"/>) and re-broadcasts the user list
+/// when membership changes. Expired call offers are cleaned by store TTLs
+/// (Redis expiry / in-memory lazy check).
+///
+/// Every instance may sweep; the store operations are idempotent, so
+/// duplicate sweeps across instances are harmless.
 /// </summary>
 public class CallStateMaintenanceService : BackgroundService
 {
@@ -26,12 +29,12 @@ public class CallStateMaintenanceService : BackgroundService
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                var removed = _state.SweepStaleUsers();
+                var removed = await _state.SweepStaleUsersAsync();
                 if (removed.Count > 0)
                 {
                     _logger.LogInformation("Swept {Count} stale user(s): {UserIds}",
                         removed.Count, string.Join(", ", removed));
-                    await _state.BroadcastUserList();
+                    await _state.BroadcastUserListAsync();
                 }
             }
         }
