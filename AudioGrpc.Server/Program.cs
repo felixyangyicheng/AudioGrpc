@@ -3,6 +3,11 @@ using AudioGrpc.Shared.Protos;
 using Grpc.AspNetCore.Web;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using OpenTelemetry;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -49,6 +54,38 @@ builder.Services.AddRateLimiter(options =>
         o.Window = TimeSpan.FromSeconds(rateLimitWindowSeconds);
     });
 });
+
+// ── OpenTelemetry (opt-in) ───────────────────────────────────
+// Set OpenTelemetry:Endpoint to an OTLP collector (e.g. http://localhost:4318
+// for http/protobuf, or host:4317 with OpenTelemetry:Protocol=grpc) to export
+// request traces and runtime/ASP.NET Core metrics. Empty (default) keeps the
+// app free of telemetry dependencies.
+var otelEndpoint = builder.Configuration["OpenTelemetry:Endpoint"];
+if (!string.IsNullOrWhiteSpace(otelEndpoint))
+{
+    var otelServiceName = builder.Configuration["OpenTelemetry:ServiceName"] ?? "audiogrpc-server";
+    var otelUseGrpc = string.Equals(builder.Configuration["OpenTelemetry:Protocol"], "grpc",
+        StringComparison.OrdinalIgnoreCase);
+
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(r => r.AddService(otelServiceName))
+        .WithTracing(tracing => tracing
+            .AddAspNetCoreInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddOtlpExporter(o =>
+            {
+                o.Endpoint = new Uri(otelEndpoint);
+                if (otelUseGrpc) o.Protocol = OtlpExportProtocol.Grpc;
+            }))
+        .WithMetrics(metrics => metrics
+            .AddAspNetCoreInstrumentation()
+            .AddRuntimeInstrumentation()
+            .AddOtlpExporter(o =>
+            {
+                o.Endpoint = new Uri(otelEndpoint);
+                if (otelUseGrpc) o.Protocol = OtlpExportProtocol.Grpc;
+            }));
+}
 
 // ── Blazor (host the WASM client) ──────────────────────────
 builder.Services.AddRazorComponents()

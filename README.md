@@ -108,6 +108,11 @@ server for users behind symmetric NATs:
 - `GET /health` — JSON status + online user count, for plain HTTP probes.
 - `grpc.health.v1.Health` — standard gRPC health service
   (`Grpc.AspNetCore.HealthChecks`), for gRPC-aware load balancers and monitors.
+- **OpenTelemetry** (opt-in) — set `OpenTelemetry:Endpoint` to an OTLP collector
+  (e.g. `http://localhost:4318`; add `OpenTelemetry:Protocol=grpc` for port 4317)
+  to export request traces (ASP.NET Core + HttpClient) and metrics (ASP.NET Core +
+  runtime: GC, threads, handle counts). `OpenTelemetry:ServiceName` overrides the
+  reported service name (default `audiogrpc-server`). Empty endpoint = no telemetry.
 
 ## Deployment
 
