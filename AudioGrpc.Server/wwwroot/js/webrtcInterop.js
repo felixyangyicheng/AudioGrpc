@@ -5,10 +5,21 @@
 window.webrtcInterop = {
     peerConnections: {},
 
+    // ── Audio capture constraints ───────────────────────────
+    // Voice-optimised defaults: echo cancellation, noise suppression and
+    // automatic gain control make a large quality difference in calls.
+    audioConstraints() {
+        return {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+        };
+    },
+
     // ── Get User Media ──────────────────────────────────────
     async getUserMedia(audioConstraints) {
         try {
-            const constraints = audioConstraints || { audio: true };
+            const constraints = audioConstraints || { audio: this.audioConstraints() };
             const stream = await navigator.mediaDevices.getUserMedia(constraints);
             return true;
         } catch (err) {
@@ -29,8 +40,8 @@ window.webrtcInterop = {
         const pc = new RTCPeerConnection(pcConfig);
         this.peerConnections[callId] = pc;
 
-        // Get local audio stream
-        navigator.mediaDevices.getUserMedia({ audio: true })
+        // Get local audio stream (voice-optimised constraints)
+        navigator.mediaDevices.getUserMedia({ audio: this.audioConstraints() })
             .then(stream => {
                 stream.getTracks().forEach(track => pc.addTrack(track, stream));
             });
