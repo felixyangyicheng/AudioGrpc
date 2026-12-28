@@ -14,10 +14,21 @@ window.audioRecorder = {
     // onChunk: function(blob) called when data is available
     async startRecording(mimeType, dotNetRef, methodName) {
         try {
-            this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            // Voice-optimised capture constraints (echo cancellation, noise
+            // suppression, auto gain) - same as the WebRTC path.
+            this.stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
 
             const options = {
-                mimeType: mimeType || 'audio/webm;codecs=opus'
+                mimeType: mimeType || 'audio/webm;codecs=opus',
+                // 32 kbps Opus is transparent for voice and cuts the relay
+                // bandwidth several-fold versus MediaRecorder defaults.
+                audioBitsPerSecond: 32000
             };
 
             // Fallback if mime type not supported
@@ -127,7 +138,10 @@ window.audioRecorder = {
                 document.body.appendChild(audio);
                 audio.src = URL.createObjectURL(mediaSource);
 
-                const state = { mediaSource, audio, sourceBuffer: null, ready: false, queue: [] };
+                const state = {
+                    mediaSource, audio, sourceBuffer: null, ready: false, queue: [],
+                    appendedCount: 0, playStarted: false, firstAppendAt: null
+                };
                 this._remote = state;
 
                 mediaSource.addEventListener('sourceopen', () => {
@@ -141,8 +155,6 @@ window.audioRecorder = {
                         console.warn('addSourceBuffer failed:', err);
                     }
                 });
-
-                audio.play().catch(() => { /* autoplay policy may defer */ });
             }
 
             this._remote.queue.push(bytes);
@@ -152,9 +164,26 @@ window.audioRecorder = {
         }
     },
 
+    // ── Playback start threshold (jitter cushion) ───────────
+    // Starting playback on the very first fragment stutters whenever the
+    // network jitters. Wait until ~2 fragments (~200 ms of audio) are
+    // buffered, or 500 ms after the first append so sparse audio (long
+    // silence gaps) still starts playing.
+    _maybeStartPlayback(r) {
+        if (r.playStarted || !r.ready || r.appendedCount === 0) return;
+
+        const enoughBuffer = r.appendedCount >= 2;
+        const timedOut = r.firstAppendAt !== null && Date.now() - r.firstAppendAt > 500;
+        if (enoughBuffer || timedOut) {
+            r.playStarted = true;
+            r.audio.play().catch(() => { /* autoplay policy may defer */ });
+        }
+    },
+
     _flushRemote() {
         const r = this._remote;
         if (!r || !r.ready || !r.sourceBuffer || r.sourceBuffer.updating) return;
+        this._maybeStartPlayback(r);
         if (r.queue.length === 0) return;
 
         // Trim buffered ranges older than ~30 s so memory stays bounded.
@@ -169,6 +198,8 @@ window.audioRecorder = {
         const next = r.queue.shift();
         try {
             r.sourceBuffer.appendBuffer(next);
+            r.appendedCount++;
+            if (r.appendedCount === 1) r.firstAppendAt = Date.now();
         } catch (err) {
             console.warn('appendBuffer failed (quota/codec):', err);
         }
