@@ -32,4 +32,10 @@ public interface ICallStateStore
     Task<UserCall> CreateUserCallAsync(string callId, List<string> userIds, CallMode mode);
     Task<UserCall?> GetUserCallAsync(string callId);
     Task<UserCall?> RemoveUserCallAsync(string callId);
+
+    /// <summary>Finds the active call (if any) that contains <paramref name="userId"/>.</summary>
+    Task<UserCall?> GetActiveCallForUserAsync(string userId);
+
+    /// <summary>Finds the pending offer (if any) created by <paramref name="userId"/>.</summary>
+    Task<CallOffer?> GetPendingOfferForUserAsync(string userId);
 }

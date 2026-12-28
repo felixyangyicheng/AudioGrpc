@@ -128,4 +128,15 @@ public class InMemoryCallStateStore : ICallStateStore
         _activeCalls.TryRemove(callId, out var c);
         return Task.FromResult(c);
     }
+
+    public Task<UserCall?> GetActiveCallForUserAsync(string userId) =>
+        Task.FromResult(_activeCalls.Values.FirstOrDefault(c => c.UserIds.Contains(userId)));
+
+    public Task<CallOffer?> GetPendingOfferForUserAsync(string userId)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        var offer = _pendingOffers.Values.FirstOrDefault(o =>
+            o.CallerId == userId && now - o.CreatedAt <= CallStateLimits.OfferTtl);
+        return Task.FromResult(offer);
+    }
 }

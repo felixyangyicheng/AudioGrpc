@@ -113,6 +113,42 @@ public class SignalingServiceImpl : SignalingBase
             };
         }
 
+        if (request.CallerId == request.CalleeId)
+        {
+            return new CallResponse
+            {
+                Accepted = false,
+                Message = "Cannot call yourself"
+            };
+        }
+
+        if (await _state.GetActiveCallForUserAsync(request.CallerId) != null)
+        {
+            return new CallResponse
+            {
+                Accepted = false,
+                Message = "Caller is already in a call"
+            };
+        }
+
+        if (await _state.GetActiveCallForUserAsync(request.CalleeId) != null)
+        {
+            return new CallResponse
+            {
+                Accepted = false,
+                Message = "Callee is already in a call"
+            };
+        }
+
+        if (await _state.GetPendingOfferForUserAsync(request.CallerId) != null)
+        {
+            return new CallResponse
+            {
+                Accepted = false,
+                Message = "Caller already has a pending call"
+            };
+        }
+
         var offer = await _state.CreateOfferAsync(request.CallerId, request.CalleeId, request.Mode);
 
         _logger.LogInformation("Call from {Caller} to {Callee} (mode: {Mode})",

@@ -75,6 +75,12 @@ public class CallStateManager
     public Task<UserCall?> RemoveCallAsync(string callId) =>
         _store.RemoveUserCallAsync(callId);
 
+    public Task<UserCall?> GetActiveCallForUserAsync(string userId) =>
+        _store.GetActiveCallForUserAsync(userId);
+
+    public Task<CallOffer?> GetPendingOfferForUserAsync(string userId) =>
+        _store.GetPendingOfferForUserAsync(userId);
+
     // ── Server-push events ───────────────────────────────────
 
     public Task PushEventAsync(string userId, ServerEvent evt) =>

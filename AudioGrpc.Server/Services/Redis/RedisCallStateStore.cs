@@ -175,6 +175,10 @@ public class RedisCallStateStore : ICallStateStore
         // as the in-memory store's manual TTL check.
         await db.KeyExpireAsync(OfferKeyPrefix + callId, _offerTtl);
 
+        // Per-caller index so GetPendingOfferForUserAsync is a single hash read.
+        await db.HashSetAsync("ag:offerbycaller:" + callerId, "callId", callId);
+        await db.KeyExpireAsync("ag:offerbycaller:" + callerId, _offerTtl);
+
         return new CallOffer
         {
             CallId = callId,
@@ -205,6 +209,8 @@ public class RedisCallStateStore : ICallStateStore
         var db = Db;
         var offer = await GetOfferAsync(callId);
         await db.KeyDeleteAsync(OfferKeyPrefix + callId);
+        if (offer != null)
+            await db.KeyDeleteAsync("ag:offerbycaller:" + offer.CallerId);
         return offer;
     }
 
@@ -223,6 +229,13 @@ public class RedisCallStateStore : ICallStateStore
                 new("startedAt", ToUnixMs(now))
             });
         await db.KeyExpireAsync(CallKeyPrefix + callId, _callTtl);
+
+        // Per-user index so GetActiveCallForUserAsync is a single hash read.
+        foreach (var uid in userIds)
+        {
+            await db.HashSetAsync("ag:usercall:" + uid, "callId", callId);
+            await db.KeyExpireAsync("ag:usercall:" + uid, _callTtl);
+        }
 
         return new UserCall { CallId = callId, UserIds = userIds, Mode = mode, StartedAt = now };
     }
@@ -247,6 +260,25 @@ public class RedisCallStateStore : ICallStateStore
         var db = Db;
         var call = await GetUserCallAsync(callId);
         await db.KeyDeleteAsync(CallKeyPrefix + callId);
+        if (call != null)
+        {
+            foreach (var uid in call.UserIds)
+                await db.KeyDeleteAsync("ag:usercall:" + uid);
+        }
         return call;
+    }
+
+    public async Task<UserCall?> GetActiveCallForUserAsync(string userId)
+    {
+        var callId = await Db.HashGetAsync("ag:usercall:" + userId, "callId");
+        if (callId.IsNull) return null;
+        return await GetUserCallAsync(callId!);
+    }
+
+    public async Task<CallOffer?> GetPendingOfferForUserAsync(string userId)
+    {
+        var callId = await Db.HashGetAsync("ag:offerbycaller:" + userId, "callId");
+        if (callId.IsNull) return null;
+        return await GetOfferAsync(callId!);
     }
 }
