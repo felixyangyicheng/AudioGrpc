@@ -1,3 +1,4 @@
+using System.Linq;
 using AudioGrpc.Shared.Protos;
 
 namespace AudioGrpc.Server.Abstractions;
@@ -14,6 +15,11 @@ public interface IRealtimeBus : IAsyncDisposable
     /// <summary>Delivers an event to the user's event stream, wherever that
     /// stream is connected. No-op when the user has no active stream.</summary>
     Task PublishUserEventAsync(string userId, ServerEvent evt);
+
+    /// <summary>Delivers the same event to many users in one call. Implementations
+    /// may batch the transport work; the default is a per-user loop.</summary>
+    Task PublishUserEventsAsync(IReadOnlyList<string> userIds, ServerEvent evt) =>
+        Task.WhenAll(userIds.Select(id => PublishUserEventAsync(id, evt)));
 
     /// <summary>Ends the user's event stream(s) — used when the user is
     /// removed (Leave / stale sweep) so the client recovers promptly via its

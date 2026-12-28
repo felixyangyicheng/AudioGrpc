@@ -1,3 +1,4 @@
+using System.Linq;
 using AudioGrpc.Server.Abstractions;
 using AudioGrpc.Shared.Models;
 using AudioGrpc.Shared.Protos;
@@ -98,9 +99,6 @@ public class CallStateManager
     {
         var users = await _store.GetAllUsersAsync();
         var evt = BuildUserListEvent(users);
-        foreach (var user in users)
-        {
-            await _bus.PublishUserEventAsync(user.UserId, evt);
-        }
+        await _bus.PublishUserEventsAsync(users.Select(u => u.UserId).ToList(), evt);
     }
 }
