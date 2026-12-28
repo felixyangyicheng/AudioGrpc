@@ -17,11 +17,15 @@
         <h2 style="margin-bottom:1rem;">Join AudioGrpc</h2>
         <div style="display:flex; gap:0.5rem;">
             <input @bind="username" placeholder="Enter your name" 
-                   @onkeydown="HandleKeyDown" />
+                   @onkeydown="HandleKeyDown" maxlength="32" />
             <button class="btn btn-primary" @onclick="JoinAsync" disabled="@string.IsNullOrWhiteSpace(username)">
                 Join
             </button>
         </div>
+        @if (!string.IsNullOrEmpty(joinError))
+        {
+            <p role="alert" style="margin-top:0.75rem; font-size:0.85rem; color:#e06c75;">@joinError</p>
+        }
     </div>
 }
 else
@@ -125,6 +129,7 @@ else
 @code {
     // ── Fields ──────────────────────────────────────────────
     private string username = string.Empty;
+    private string? joinError;
     private List<UserInfo> users = new();
 
     // Users shown in the list — the join response and user-list broadcasts
@@ -155,14 +160,30 @@ else
     // ── Join / Leave ────────────────────────────────────────
     private async Task JoinAsync()
     {
-        if (string.IsNullOrWhiteSpace(username)) return;
+        var trimmed = (username ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            joinError = "Please enter a name.";
+            return;
+        }
+        if (trimmed.Length > 32)
+        {
+            joinError = "Name must be at most 32 characters.";
+            return;
+        }
+
         try
         {
-            var response = await Signaling.Join(username);
+            var response = await Signaling.Join(trimmed);
             users = response.Users.ToList();
+            joinError = null;
         }
         catch (Exception ex)
         {
+            // Surface the server's validation/transport message instead of
+            // only writing to the console (the user would otherwise see
+            // nothing happen).
+            joinError = ex.Message;
             Console.Error.WriteLine($"Join error: {ex.Message}");
         }
     }

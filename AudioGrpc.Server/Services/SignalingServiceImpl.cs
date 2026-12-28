@@ -20,10 +20,37 @@ public class SignalingServiceImpl : SignalingBase
         _logger = logger;
     }
 
+    /// <summary>Maximum accepted username length (matches the client input).</summary>
+    public const int MaxUsernameLength = 32;
+
+    /// <summary>
+    /// Trims and validates a username; raises InvalidArgument when empty,
+    /// too long, or containing control characters.
+    /// </summary>
+    private static string ValidateUsername(string username)
+    {
+        var trimmed = (username ?? string.Empty).Trim();
+
+        if (trimmed.Length == 0)
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Username is required."));
+
+        if (trimmed.Length > MaxUsernameLength)
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                $"Username must be at most {MaxUsernameLength} characters."));
+
+        if (trimmed.Any(char.IsControl))
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Username must not contain control characters."));
+
+        return trimmed;
+    }
+
     public override Task<JoinResponse> Join(JoinRequest request, ServerCallContext context)
     {
+        var username = ValidateUsername(request.Username);
+
         var userId = Guid.NewGuid().ToString("N");
-        _state.AddUser(userId, request.Username);
+        _state.AddUser(userId, username);
 
         var response = new JoinResponse { UserId = userId };
         response.Users.AddRange(_state.GetAllUsers().Select(u => new UserInfo
@@ -32,7 +59,7 @@ public class SignalingServiceImpl : SignalingBase
             Username = u.Username
         }));
 
-        _logger.LogInformation("User {Username} joined with id {UserId}", request.Username, userId);
+        _logger.LogInformation("User {Username} joined with id {UserId}", username, userId);
 
         // Notify others
         _ = _state.BroadcastUserList();
