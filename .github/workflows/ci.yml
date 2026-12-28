@@ -26,6 +26,27 @@ jobs:
       - name: Test
         run: dotnet test --no-build -c Release --verbosity minimal
 
+      - name: Check for vulnerable packages
+        run: |
+          dotnet list package --vulnerable --include-transitive --format json > vulns.json
+          python3 - <<'PYEOF'
+          import json, sys
+          data = json.load(open("vulns.json"))
+          vulns = []
+          for proj in data.get("projects", []):
+              for fw in proj.get("frameworks") or []:
+                  for pkg in (fw.get("topLevelPackages") or []) + (fw.get("transitiveDependencies") or []):
+                      for v in pkg.get("vulnerabilities") or []:
+                          vulns.append((proj.get("path", "?"), pkg.get("name"),
+                                        pkg.get("resolvedVersion"), v.get("severity"),
+                                        v.get("url", "")))
+          if vulns:
+              for p in vulns:
+                  print(f"VULNERABLE: {p[0]} | {p[1]} {p[2]} | {p[3]} | {p[4]}")
+              sys.exit(1)
+          print("No vulnerable packages.")
+          PYEOF
+
       - name: Publish (smoke)
         run: dotnet publish AudioGrpc.Server -c Release -o ${{ runner.temp }}/publish
 
