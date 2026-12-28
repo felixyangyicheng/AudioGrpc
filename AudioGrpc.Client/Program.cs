@@ -50,7 +50,10 @@ builder.Services.AddScoped<GrpcAudioStreamService>();
 // header fresh from the server's /auth/token endpoint. No-op when the server
 // is not in JWT mode (shared AuthToken / open auth then apply).
 builder.Services.AddSingleton(httpClient);
-builder.Services.AddSingleton<SessionTokenProvider>();
+builder.Services.AddSingleton(sp => new SessionTokenProvider(
+    sp.GetRequiredService<HttpClient>(),
+    sp.GetRequiredService<ILogger<SessionTokenProvider>>(),
+    authToken));
 
 var app = builder.Build();
 

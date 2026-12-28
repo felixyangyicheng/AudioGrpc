@@ -83,9 +83,29 @@ public static class AudioGrpcApplicationExtensions
         if (!string.IsNullOrWhiteSpace(jwtSigningKey))
         {
             var jwtLifetimeHours = app.Configuration.GetValue("AudioGrpc:Jwt:LifetimeHours", 8);
+            var sharedAuthToken = app.Configuration["AudioGrpc:AuthToken"] ?? string.Empty;
 
-            app.MapPost("/auth/token", () =>
+            if (string.IsNullOrWhiteSpace(sharedAuthToken))
             {
+                // The endpoint is open by design (browsers fetch it with no
+                // configuration), but that means anyone can mint a session
+                // token. Warn loudly so operators know to set AuthToken.
+                app.Logger.LogWarning(
+                    "JWT session auth is enabled but AudioGrpc:AuthToken is not set — " +
+                    "POST /auth/token is open to anyone. Set AudioGrpc:AuthToken to require it.");
+            }
+
+            app.MapPost("/auth/token", (HttpContext context) =>
+            {
+                if (!string.IsNullOrWhiteSpace(sharedAuthToken))
+                {
+                    var header = context.Request.Headers.Authorization.ToString();
+                    if (header != $"Bearer {sharedAuthToken}")
+                    {
+                        return Results.Unauthorized();
+                    }
+                }
+
                 var (token, expiresAtUtc) = JwtSession.Issue(
                     jwtSigningKey, DateTimeOffset.UtcNow, TimeSpan.FromHours(jwtLifetimeHours));
                 return Results.Json(new { token, expiresAtUtc });

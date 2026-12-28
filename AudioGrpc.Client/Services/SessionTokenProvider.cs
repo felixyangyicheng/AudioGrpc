@@ -23,13 +23,21 @@ public class SessionTokenProvider
     // ... and a plain client for the token endpoint (the gRPC client's
     // GrpcWebHandler would frame/parse non-gRPC traffic).
     private readonly HttpClient _tokenHttp;
+    // Shared bearer token (if configured) — sent to /auth/token when the
+    // server requires it. Kept separate from the JWT header on _grpcHttp.
+    private readonly string _sharedAuthToken;
     private readonly ILogger<SessionTokenProvider> _logger;
     private DateTimeOffset _nextRefreshUtc = DateTimeOffset.UtcNow;
 
-    public SessionTokenProvider(HttpClient grpcHttp, ILogger<SessionTokenProvider> logger)
+    public SessionTokenProvider(HttpClient grpcHttp, ILogger<SessionTokenProvider> logger, string sharedAuthToken = "")
     {
         _grpcHttp = grpcHttp;
         _tokenHttp = new HttpClient { BaseAddress = grpcHttp.BaseAddress };
+        _sharedAuthToken = sharedAuthToken;
+        if (!string.IsNullOrEmpty(sharedAuthToken))
+        {
+            _tokenHttp.DefaultRequestHeaders.TryAddWithoutValidation("authorization", $"Bearer {sharedAuthToken}");
+        }
         _logger = logger;
     }
 
