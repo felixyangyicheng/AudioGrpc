@@ -81,8 +81,10 @@ public class AudioStreamServiceImpl : AudioStreamBase
             if (participants.IsEmpty)
             {
                 // Only remove the entry if it is still the same instance.
-                ((ICollection<KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>>)_localParticipants)
-                    .Remove(new KeyValuePair<string, ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>>>(callId, participants));
+                if (_localParticipants.TryGetValue(callId, out var existing) && ReferenceEquals(existing, participants))
+                {
+                    _localParticipants.TryRemove(callId, out _);
+                }
 
                 await ReleaseAudioSubscriptionAsync(callId);
             }
