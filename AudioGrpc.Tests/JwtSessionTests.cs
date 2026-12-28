@@ -74,4 +74,13 @@ public class JwtSessionTests
 
         Assert.NotEqual(t1, t2); // fresh sub (session id) each time
     }
+
+    [Fact]
+    public void Validate_GarbageTokenSegments_RejectedWithoutThrowing()
+    {
+        // Non-canonical base64url ("ghi=" is rejected by
+        // Convert.FromBase64String) must surface as false, not an exception.
+        Assert.False(JwtSession.Validate("Bearer abc.def.ghi", Key, Now, out var reason));
+        Assert.Equal("Malformed token.", reason);
+    }
 }

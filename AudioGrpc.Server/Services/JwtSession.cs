@@ -57,10 +57,23 @@ public static class JwtSession
             return false;
         }
 
-        var expected = Base64UrlEncode(Hmac(signingKey, $"{parts[0]}.{parts[1]}"));
-        if (!CryptographicOperations.FixedTimeEquals(
-                Convert.FromBase64String(Base64UrlDecode(parts[2])),
-                Convert.FromBase64String(Base64UrlDecode(expected))))
+        // Any base64url decode failure (including non-canonical padding that
+        // Convert.FromBase64String rejects) means an invalid token, not a 500.
+        byte[] signatureBytes;
+        byte[] expectedBytes;
+        try
+        {
+            signatureBytes = Convert.FromBase64String(Base64UrlDecode(parts[2]));
+            expectedBytes = Convert.FromBase64String(Base64UrlDecode(
+                Base64UrlEncode(Hmac(signingKey, $"{parts[0]}.{parts[1]}"))));
+        }
+        catch (FormatException)
+        {
+            reason = "Malformed token.";
+            return false;
+        }
+
+        if (!CryptographicOperations.FixedTimeEquals(signatureBytes, expectedBytes))
         {
             reason = "Bad signature.";
             return false;

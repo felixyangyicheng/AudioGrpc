@@ -226,3 +226,6 @@ app.MapGet("/health", () => Results.Ok(new
 }));
 
 app.Run();
+
+// Exposed for WebApplicationFactory<Program> in the integration tests.
+public partial class Program { }

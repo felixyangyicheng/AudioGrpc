@@ -259,6 +259,15 @@ public class SignalingServiceImpl : SignalingBase
         var channel = _state.GetOrCreateEventChannel(user.UserId);
         var reader = channel.Reader;
 
+        // Push the current user list immediately: fresh subscribers (and
+        // clients that reconnect after a network blip while keeping their
+        // user id) get the current membership without waiting for the next
+        // join/leave. Doubles as a "stream ready" handshake.
+        var initial = new ServerEvent { UserListUpdate = new UserListUpdate() };
+        initial.UserListUpdate.Users.AddRange(
+            _state.GetAllUsers().Select(u => new UserInfo { UserId = u.UserId, Username = u.Username }));
+        await _state.PushEvent(user.UserId, initial);
+
         try
         {
             await foreach (var evt in reader.ReadAllAsync(context.CancellationToken))
