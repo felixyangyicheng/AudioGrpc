@@ -17,6 +17,7 @@ public class GrpcSignalingService : IAsyncDisposable
     private string _userId = string.Empty;
     private string _username = string.Empty;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _heartbeatCts;
 
     // ── Events ──────────────────────────────────────────────
     public event Action<List<UserInfo>>? OnUserListUpdated;
@@ -51,6 +52,9 @@ public class GrpcSignalingService : IAsyncDisposable
         // Start the event stream
         _ = StartEventStream();
 
+        // Keep the session alive against the server's stale-user sweep
+        StartHeartbeat();
+
         return response;
     }
 
@@ -71,6 +75,7 @@ public class GrpcSignalingService : IAsyncDisposable
         }
 
         _cts?.Cancel();
+        _heartbeatCts?.Cancel();
         _userId = string.Empty;
         _username = string.Empty;
     }
@@ -140,6 +145,53 @@ public class GrpcSignalingService : IAsyncDisposable
     }
 
     // ── Event Stream ────────────────────────────────────────
+
+    // ── Heartbeat ───────────────────────────────────────────
+    // Periodic liveness ping. Without it, an idle-but-open tab is swept after
+    // CallStateManager.UserTtl and churns through sweep/re-join cycles (new
+    // user id, full user-list broadcast) every few minutes. The interval is
+    // well below the server's UserTtl (5 min).
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(60);
+
+    private void StartHeartbeat()
+    {
+        _heartbeatCts?.Cancel();
+        _heartbeatCts = new CancellationTokenSource();
+        _ = HeartbeatLoopAsync(_heartbeatCts.Token);
+    }
+
+    private async Task HeartbeatLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(HeartbeatInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (string.IsNullOrEmpty(_userId)) continue;
+
+                try
+                {
+                    await _client.HeartbeatAsync(new HeartbeatRequest { UserId = _userId });
+                }
+                catch (RpcException rex) when (rex.StatusCode == StatusCode.NotFound)
+                {
+                    // Server forgot this session (sweep or restart). Recovery
+                    // belongs to the event-stream self-heal loop — do not
+                    // re-join here to avoid a duplicate join racing it.
+                    _logger.LogWarning("Heartbeat: session gone for {UserId}; event-stream self-heal will re-join", _userId);
+                }
+                catch (Exception ex)
+                {
+                    // Transient network errors: the next tick retries.
+                    _logger.LogDebug(ex, "Heartbeat failed");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Intentional shutdown (Leave/Dispose).
+        }
+    }
 
     private static readonly TimeSpan ReconnectInitialDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReconnectMaxDelay = TimeSpan.FromSeconds(15);
@@ -289,6 +341,10 @@ public class GrpcSignalingService : IAsyncDisposable
             _cts?.Cancel();
             _cts?.Dispose();
             _cts = null;
+
+            _heartbeatCts?.Cancel();
+            _heartbeatCts?.Dispose();
+            _heartbeatCts = null;
         }
     }
 }

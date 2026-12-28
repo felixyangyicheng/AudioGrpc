@@ -52,6 +52,20 @@ public class SignalingServiceImpl : SignalingBase
         return new Empty();
     }
 
+    public override Task<Empty> Heartbeat(HeartbeatRequest request, ServerCallContext context)
+    {
+        if (_state.GetUser(request.UserId) == null)
+        {
+            // Session gone (swept or server restarted). The client's event
+            // stream self-heal re-joins; NotFound tells it promptly.
+            throw new RpcException(new Status(StatusCode.NotFound,
+                $"User {request.UserId} is no longer registered."));
+        }
+
+        _state.Touch(request.UserId);
+        return Task.FromResult(new Empty());
+    }
+
     public override async Task<CallResponse> CallUser(CallRequest request, ServerCallContext context)
     {
         var caller = _state.GetUser(request.CallerId);

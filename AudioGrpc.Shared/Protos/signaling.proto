@@ -33,6 +33,13 @@ message LeaveRequest {
   string user_id = 1;
 }
 
+// Periodic liveness ping. Keeps an idle-but-connected user alive in the
+// server's stale-user sweep (CallStateManager.UserTtl) so a browser tab
+// that is merely open does not churn through sweep/re-join cycles.
+message HeartbeatRequest {
+  string user_id = 1;
+}
+
 // Call mode selection
 enum CallMode {
   WEBRTC = 0;   // gRPC signaling + WebRTC audio
@@ -123,6 +130,11 @@ service Signaling {
 
   // Leave the server
   rpc Leave(LeaveRequest) returns (Empty);
+
+  // Liveness ping; refreshes the user's last-seen timestamp. Returns
+  // NotFound when the server no longer knows the session (client should
+  // re-join via its event-stream self-heal).
+  rpc Heartbeat(HeartbeatRequest) returns (Empty);
 
   // Call another user
   rpc CallUser(CallRequest) returns (CallResponse);
