@@ -282,19 +282,22 @@ else
     private async Task InitializeGrpcAudioCall()
     {
         var started = await GrpcAudio.StartStream(currentCallId, Signaling.UserId);
-        if (started)
+        if (!started)
         {
-            // Start browser recording. getUserMedia can be denied or the
-            // recorder unavailable — guard the interop call (BL0016).
-            try
-            {
-                await JS.InvokeVoidAsync("audioRecorder.startRecording", "audio/webm;codecs=opus",
-                    DotNetObjectReference.Create(this), "OnAudioData");
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"Recorder start failed: {ex.Message}");
-            }
+            Console.Error.WriteLine($"Audio stream failed to start for call {currentCallId}");
+            return;
+        }
+
+        // Start browser recording. getUserMedia can be denied or the
+        // recorder unavailable — guard the interop call (BL0016).
+        try
+        {
+            await JS.InvokeVoidAsync("audioRecorder.startRecording", "audio/webm;codecs=opus",
+                DotNetObjectReference.Create(this), "OnAudioData");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Recorder start failed: {ex.Message}");
         }
     }
 
@@ -404,6 +407,13 @@ else
         remoteUsername = string.Empty;
         currentCallState = CallState.Idle;
         audioLevel = 0;
+
+        // Stop this call's audio stream + recorder. Without this, a finished
+        // gRPC-audio call kept streaming (and playing) until the circuit was
+        // disposed. Safe when nothing was running (WebRTC mode, declined
+        // calls): the service no-ops. Fire-and-forget; errors are logged
+        // inside the service.
+        _ = GrpcAudio.StopStream();
     }
 
     public async ValueTask DisposeAsync()

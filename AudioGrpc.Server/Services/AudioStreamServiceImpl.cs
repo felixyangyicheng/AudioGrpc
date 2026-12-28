@@ -48,8 +48,12 @@ public class AudioStreamServiceImpl : AudioStreamBase
 
         try
         {
-            // Forward the first chunk to the other participants
-            await ForwardAudioChunk(firstChunk, callId, userId);
+            // Forward the first chunk to the other participants — unless it is
+            // the empty stream-registration probe the client sends on connect.
+            if (firstChunk.AudioData.Length > 0)
+            {
+                await ForwardAudioChunk(firstChunk, callId, userId);
+            }
 
             // Process subsequent chunks
             do

@@ -113,6 +113,11 @@ window.audioRecorder = {
 
     playRemoteAudio(data, mimeType) {
         try {
+            // Zero-length fragments (e.g. the client's stream-registration
+            // probe) carry no media — skip them before touching MediaSource.
+            const bytes = this._toUint8(data);
+            if (bytes.length === 0) return;
+
             if (!this._remote) {
                 const mediaSource = new MediaSource();
                 const audio = document.createElement('audio');
@@ -140,7 +145,7 @@ window.audioRecorder = {
                 audio.play().catch(() => { /* autoplay policy may defer */ });
             }
 
-            this._remote.queue.push(this._toUint8(data));
+            this._remote.queue.push(bytes);
             this._flushRemote();
         } catch (err) {
             console.error('playRemoteAudio error:', err);
