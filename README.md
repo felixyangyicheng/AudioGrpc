@@ -193,6 +193,12 @@ service AudioStream {
 
 ## .NET 11 Upgrade Notes
 
+- **WASM AOT is enabled** (`RunAOTCompilation` in the client project): the client
+  IL is compiled to native browser code — no interpreter, no IL2xxx/IL3xxx
+  reflection warnings on this codebase, verified end-to-end. Set it to `false`
+  to fall back to interpreter mode (faster incremental builds). The static-asset
+  pipeline emits `.gz` variants only; `.br` would need a custom compression step.
+
 - Blazor hosting follows the .NET 8+ "Blazor Web App" model: the server's `App.razor`
   is the root component (`MapRazorComponents`), the client `Program.cs` registers only
   services, and `App.razor` uses `<BasePath />`, `<ResourcePreloader />`, `<ImportMap />`
