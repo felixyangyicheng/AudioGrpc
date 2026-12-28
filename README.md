@@ -87,6 +87,22 @@ When `AuthToken` is set, the WASM client must send the same token: set
 `AudioGrpc:AuthToken` in `AudioGrpc.Client/wwwroot/appsettings.json` (rebuild the
 client afterwards). An empty value on both sides keeps the original no-auth behavior.
 
+The same client file configures WebRTC ICE servers (`AudioGrpc:IceServers` — an
+array of `{ urls, username, credential }` objects; STUN and/or TURN). An empty
+array uses the default public STUN servers in `webrtcInterop.js`. Add a TURN
+server for users behind symmetric NATs:
+
+```json
+{
+  "AudioGrpc": {
+    "IceServers": [
+      { "urls": ["stun:stun.l.google.com:19302"] },
+      { "urls": ["turn:turn.example.com:3478"], "username": "user", "credential": "pass" }
+    ]
+  }
+}
+```
+
 ## Health & Monitoring
 
 - `GET /health` — JSON status + online user count, for plain HTTP probes.
