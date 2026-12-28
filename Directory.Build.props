@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- Shared build properties for every project in the solution. -->
+  <PropertyGroup>
+    <Version>1.2.0</Version>
+    <Product>AudioGrpc</Product>
+    <NeutralLanguage>en</NeutralLanguage>
+  </PropertyGroup>
+
+</Project>
