@@ -3,6 +3,7 @@ using AudioGrpc.Shared.Protos;
 using Grpc.AspNetCore.Web;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using System.Threading.RateLimiting;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
@@ -48,11 +49,19 @@ var rateLimitWindowSeconds = builder.Configuration.GetValue("AudioGrpc:RateLimit
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("audio-grpc", o =>
-    {
-        o.PermitLimit = rateLimitPermits;
-        o.Window = TimeSpan.FromSeconds(rateLimitWindowSeconds);
-    });
+
+    // Partitioned per remote IP so one abusive client cannot exhaust the
+    // budget of everyone else. Requests without a remote IP share an
+    // "unknown" bucket. Streaming calls count as one request each.
+    options.AddPolicy("audio-grpc", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimitPermits,
+                Window = TimeSpan.FromSeconds(rateLimitWindowSeconds),
+                QueueLimit = 0
+            }));
 });
 
 // ── OpenTelemetry (opt-in) ───────────────────────────────────
@@ -107,8 +116,13 @@ builder.Services.AddCors(options =>
         else
             policy.AllowAnyOrigin();
 
-        policy.AllowAnyMethod()
-              .AllowAnyHeader();
+        // Scoped down from AllowAny*: the browser client only needs these
+        // methods/headers, and gRPC-Web status must be exposed to JS.
+        policy.WithMethods("GET", "POST", "OPTIONS")
+              .WithHeaders("accept", "authorization", "content-type",
+                           "grpc-timeout", "grpc-accept-encoding",
+                           "user-agent", "x-grpc-web", "x-requested-with")
+              .WithExposedHeaders("grpc-status", "grpc-message");
     });
 });
 
@@ -116,6 +130,33 @@ var app = builder.Build();
 
 // ── Middleware Pipeline ─────────────────────────────────────
 app.UseCors();
+
+// ── Security response headers ───────────────────────────────
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers["X-Content-Type-Options"] = "nosniff";
+        headers["X-Frame-Options"] = "DENY";
+        headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+        // Blazor WebAssembly needs 'wasm-unsafe-eval' (WASM compile/eval),
+        // blob: media (MSE audio playback) and same-origin connections.
+        headers["Content-Security-Policy"] =
+            "default-src 'self'; " +
+            "script-src 'self' 'wasm-unsafe-eval'; " +
+            "style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data:; " +
+            "font-src 'self'; " +
+            "connect-src 'self'; " +
+            "media-src 'self' blob:; " +
+            "worker-src 'self' blob:; " +
+            "frame-ancestors 'none'; " +
+            "base-uri 'self'";
+        return Task.CompletedTask;
+    });
+    await next();
+});
 
 // Enable gRPC-Web
 app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
