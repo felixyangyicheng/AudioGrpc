@@ -1,8 +1,10 @@
 @page "/"
-@* GrpcSignalingService / WebRTCService / GrpcAudioStreamService are registered
-   only in the WASM client DI, so skip server-side prerendering to avoid
-   InvalidOperationException during static SSR. *@
-@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@* Prerendered statically so the join form is visible before the WASM
+   bundle downloads; the interactive circuit takes over once loaded.
+   Server-side service copies exist for the prerender (see Program.cs)
+   and JS interop is guarded, so the browser-less render degrades
+   gracefully. *@
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: true))
 @using System.Text.Json
 @implements IAsyncDisposable
 @inject GrpcSignalingService Signaling

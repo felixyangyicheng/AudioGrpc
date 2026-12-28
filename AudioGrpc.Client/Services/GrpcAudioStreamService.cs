@@ -198,6 +198,7 @@ public class GrpcAudioStreamService : IAsyncDisposable
     /// </summary>
     public async Task StopStream()
     {
+        var wasRunning = _shouldRun;
         _shouldRun = false;
 
         var stream = _stream;
@@ -217,8 +218,13 @@ public class GrpcAudioStreamService : IAsyncDisposable
 
         _cts?.Cancel();
 
-        // JS interop can fail (disposed circuit, missing element) — guard it
-        // so cleanup always completes (BL0016).
+        // Only touch JS when a stream actually ran — during server-side
+        // prerendering this service is constructed and disposed per request
+        // without ever starting, and interop there would just log noise.
+        // JS interop can still fail (disposed circuit, missing element) —
+        // guard it so cleanup always completes (BL0016).
+        if (!wasRunning) return;
+
         try
         {
             await _js.InvokeVoidAsync("audioRecorder.stopRecording");

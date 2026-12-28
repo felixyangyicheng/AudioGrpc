@@ -1,6 +1,8 @@
+using AudioGrpc.Client.Services;
 using AudioGrpc.Server.Services;
 using AudioGrpc.Shared.Protos;
 using Grpc.AspNetCore.Web;
+using Grpc.Net.Client;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using System.Threading.RateLimiting;
@@ -99,6 +101,20 @@ if (!string.IsNullOrWhiteSpace(otelEndpoint))
 // ── Blazor (host the WASM client) ──────────────────────────
 builder.Services.AddRazorComponents()
     .AddInteractiveWebAssemblyComponents();
+
+// ── Prerender support (Home.razor is statically rendered) ───
+// The server-side copies of the client services only need to be
+// constructible: the prerendered join screen never invokes them (the
+// interactive WASM circuit uses the client-side registrations and
+// channel). JS interop during prerender is guarded (BL0016), so the
+// missing browser environment degrades instead of throwing.
+var prerenderChannel = GrpcChannel.ForAddress("http://localhost");
+builder.Services.AddSingleton(prerenderChannel);
+builder.Services.AddScoped(_ => new Signaling.SignalingClient(prerenderChannel));
+builder.Services.AddScoped(_ => new AudioStream.AudioStreamClient(prerenderChannel));
+builder.Services.AddScoped<GrpcSignalingService>();
+builder.Services.AddScoped<WebRTCService>();
+builder.Services.AddScoped<GrpcAudioStreamService>();
 
 // ── CORS (for gRPC-Web from browser) ───────────────────────
 // AudioGrpc:CorsOrigins — comma-separated list of allowed origins.
