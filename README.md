@@ -176,9 +176,20 @@ WASM payload), and per-user authorization instead of the shared bearer token.
 dotnet test
 ```
 
-`AudioGrpc.Tests` covers `CallStateManager` with a fake `TimeProvider` (no sleeps):
-user lifecycle, stale-user sweeps at the TTL boundary, offer expiry, call records,
-and the bounded DropOldest event channels.
+`AudioGrpc.Tests` has three layers:
+
+- **Unit tests** — the call-state facade and the in-memory realtime bus with a
+  fake `TimeProvider` (no sleeps): user lifecycle, stale-user sweeps at the TTL
+  boundary, offer expiry, call records, bounded DropOldest event delivery,
+  subscription teardown, and the JWT session codec.
+- **Integration tests** — the real server pipeline via `WebApplicationFactory`
+  with gRPC-Web: join/user list, the full call lifecycle (ring → answer →
+  result → end → cleanup), signal relay, heartbeat, username validation and
+  both auth modes.
+- **Redis tests** — the multi-instance path (shared store + cross-instance
+  event/audio delivery). They skip when no Redis answers at `localhost:6379`;
+  CI runs a `redis:7` service container, so they execute there. For a local
+  run: `docker compose up -d redis` (or any Redis on 6379).
 
 ## Protocol Overview
 
@@ -188,6 +199,7 @@ and the bounded DropOldest event channels.
 service Signaling {
   rpc Join(JoinRequest) returns (JoinResponse);
   rpc Leave(LeaveRequest) returns (Empty);
+  rpc Heartbeat(HeartbeatRequest) returns (Empty);
   rpc CallUser(CallRequest) returns (CallResponse);
   rpc AnswerCall(AnswerCallRequest) returns (Empty);
   rpc DeclineCall(AnswerCallRequest) returns (Empty);

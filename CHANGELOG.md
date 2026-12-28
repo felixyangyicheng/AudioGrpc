@@ -55,6 +55,85 @@
   `appsettings.json` to browsers (gzip endpoint registered without the `.gz`
   file) — rebuild with `--no-incremental`. Documented in the README.
 
+### ⚡ Second pass — hardening, auth, telemetry, tests, multi-instance
+
+Each item below landed as its own commit (A1 → F17, in order), gated on a
+green build and the full test suite.
+
+**Protocol & resilience**
+- **Heartbeat RPC** (`Heartbeat(user_id) → Empty`): the client pings every
+  60 s; `NotFound` (session swept or server restarted) triggers an immediate
+  guarded re-join, so dead sessions recover within one interval instead of
+  waiting for the event stream to notice.
+- **Audio supervisor**: `GrpcAudioStreamService` reconnects with exponential
+  backoff (1 s → 15 s), registers with an empty probe chunk, and survives
+  server restarts mid-call; the server skips empty probes and finished calls
+  no longer keep streaming until the page is left.
+- **Configurable ICE servers** (`AudioGrpc.Client/wwwroot/appsettings.json`
+  `IceServers: [{urls, username, credential}]`, STUN/TURN) and browser voice
+  constraints (echo cancellation, noise suppression, auto gain) on both the
+  getUserMedia and MediaRecorder capture paths.
+- **Join input validation** (server): trimmed, 1–32 chars, no control
+  characters → `InvalidArgument`; the client enforces `maxlength=32` and
+  surfaces the error.
+
+**Auth & security**
+- **JWT session auth** (`AudioGrpc:Jwt:SigningKey`): `POST /auth/token` issues
+  expiring HS256 session tokens; the WASM client discovers the endpoint
+  automatically, keeps the authorization header fresh (half-lifetime refresh)
+  and needs no configuration. Takes priority over the shared bearer token;
+  health endpoints stay open. Hand-rolled constant-time-validation codec +
+  unit tests.
+- **CORS scoped down** (methods/headers/exposed-headers instead of AllowAny\*),
+  **rate limiting partitioned per remote IP**, and **security response
+  headers** (nosniff, X-Frame-Options DENY, Referrer-Policy, CSP with
+  `wasm-unsafe-eval` + `blob:` media for Blazor WASM and MSE playback).
+- **Dependabot** (nuget/github-actions/docker, weekly, grouped) + a CI step
+  failing on vulnerable packages (`dotnet list package --vulnerable`).
+
+**Observability & deployment**
+- **OpenTelemetry (opt-in)**: set `OpenTelemetry:Endpoint` to export request
+  traces (ASP.NET Core + HttpClient) and metrics (ASP.NET Core + runtime)
+  over OTLP (http/protobuf or grpc); empty = no telemetry dependencies.
+- **Central package management** (`Directory.Packages.props`, CPM) +
+  `Directory.Build.props` (version/product) + `.editorconfig`.
+- **CI coverage** (coverlet.collector + artifact upload) and a
+  **release workflow**: `v*` tags build the image, push to GHCR and attach it
+  to a GitHub Release.
+
+**Frontend**
+- **Static prerender of the join screen** (`prerender: true`): the join form
+  is in the initial HTML (visible before WASM loads) and hydrates into the
+  interactive circuit; the server registers constructible copies of the
+  client services for the prerender pass.
+- **WASM AOT** (`RunAOTCompilation`): client IL compiles to native browser
+  code; verified end-to-end with zero IL2xxx/IL3xxx warnings.
+- **Capture/playback quality**: MediaRecorder at 32 kbps with voice
+  constraints; MSE playback starts after a jitter cushion (≥2 fragments or
+  500 ms) to avoid stutter on slow connections.
+
+**Tests & architecture**
+- **Integration tests** (10): the real server pipeline via
+  `WebApplicationFactory` + gRPC-Web — join/user list, full call lifecycle
+  with server-state assertions, signal relay, heartbeat, validation and both
+  auth modes. `EventStream` now pushes the current user list on registration
+  (deterministic handshake; also fixes stale lists after network blips).
+- **Program.cs split** into `AddAudioGrpcServices` / `UseAudioGrpcPipeline`
+  extension methods (231 → ~25 lines), behaviour verified identical.
+- **Multi-instance support via Redis** (`AudioGrpc:Redis`): `ICallStateStore`
+  + `IRealtimeBus` abstractions with in-memory and Redis implementations —
+  shared users/offers/calls (ZSET + hashes, idempotent sweeps, real TTLs),
+  per-user event fan-out and per-call audio relay over pub/sub, so any number
+  of instances behind any load balancer serves any number of clients with no
+  sticky sessions. `docker-compose.yml` included; Redis tests (7) skip
+  without Redis and run in CI via a `redis:7` service container.
+- Test suite grew 21 → **48** (41 local + 7 Redis), all passing; a real-Redis
+  run verified cross-instance store and bus delivery. Two bugs found and fixed
+  along the way: `JwtSession.Validate` threw `FormatException` on
+  non-canonical base64url (server answered `Unknown` instead of
+  `Unauthenticated`), and the in-memory bus dropped events buffered during a
+  reconnect when the old channel had been completed.
+
 ## [1.1.0] — 2026-12-27
 
 ### ⬆️ Upgraded to .NET 11 GA
