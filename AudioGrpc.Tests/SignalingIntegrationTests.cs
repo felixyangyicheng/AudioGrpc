@@ -678,6 +678,45 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.NotNull(await state.GetCallAsync(call.CallId));
     }
 
+    [Fact]
+    public async Task EndCall_NonParticipant_InvalidArgument_CallSurvives()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
+        var state = _factory.Services.GetRequiredService<CallStateManager>();
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
+
+        // Carol (not in the call) tries to hang up → rejected, call survives.
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await _client.EndCallAsync(new EndCallRequest
+            {
+                CallId = call.CallId,
+                UserId = carolId
+            }).ResponseAsync);
+        Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
+
+        // A real participant (Alice) can still end it.
+        await _client.EndCallAsync(new EndCallRequest { CallId = call.CallId, UserId = aliceId });
+        Assert.Null(await state.GetCallAsync(call.CallId));
+    }
+
     // ── Auth token endpoint restriction (step 3) ───────────
 
     [Fact]

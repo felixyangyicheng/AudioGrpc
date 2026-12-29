@@ -364,9 +364,21 @@ public class SignalingServiceImpl : SignalingBase
     public override async Task<Empty> EndCall(EndCallRequest request, ServerCallContext context)
     {
         await _state.TouchAsync(request.UserId);
-        var call = await _state.RemoveCallAsync(request.CallId);
+
+        var call = await _state.GetCallAsync(request.CallId);
         if (call == null)
             return new Empty();
+
+        // Only a participant may end the call: a stray or forged request
+        // must not terminate a call between two other users. Validate before
+        // removing so the call survives the rejected request.
+        if (!call.UserIds.Contains(request.UserId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Only a participant of the call can end it."));
+        }
+
+        await _state.RemoveCallAsync(request.CallId);
 
         _logger.LogInformation("Call {CallId} ended by {UserId}", request.CallId, request.UserId);
 
