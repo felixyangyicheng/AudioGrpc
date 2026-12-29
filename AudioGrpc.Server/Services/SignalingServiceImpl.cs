@@ -346,6 +346,10 @@ public class SignalingServiceImpl : SignalingBase
                 "Signal sender and receiver must be participants of the call."));
         }
 
+        // Keep both sides alive in the stale-user sweep: the receiver may be
+        // idle (e.g. on a mute) yet still needs to get this signal.
+        await _state.TouchAsync(request.ToUserId);
+
         _logger.LogDebug("Signal: {Type} from {From} to {To} (call {CallId})",
             request.Data.Type, request.FromUserId, request.ToUserId, request.CallId);
 
