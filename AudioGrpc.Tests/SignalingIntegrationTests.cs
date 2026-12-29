@@ -600,6 +600,84 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal(bobId, cancelled.CallResult.RemoteUser.UserId);
     }
 
+    // ── Answer/Decline responder validation (step 3) ───────
+
+    [Fact]
+    public async Task AnswerCall_NonCallee_InvalidArgument_ThenCalleeCanStillAnswer()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+
+        // Carol (neither caller nor callee) tries to answer → rejected.
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await _client.AnswerCallAsync(new AnswerCallRequest
+            {
+                CallId = call.CallId,
+                UserId = carolId,
+                Accept = true
+            }).ResponseAsync);
+        Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+
+        // The offer is intact: Bob (the real callee) can still answer.
+        var state = _factory.Services.GetRequiredService<CallStateManager>();
+        Assert.NotNull(await state.GetOfferAsync(call.CallId));
+
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
+    }
+
+    [Fact]
+    public async Task DeclineCall_NonCallee_InvalidArgument_OfferStaysIntact()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+
+        // Carol tries to decline Bob's call → rejected.
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await _client.DeclineCallAsync(new AnswerCallRequest
+            {
+                CallId = call.CallId,
+                UserId = carolId,
+                Accept = false
+            }).ResponseAsync);
+        Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+
+        // The offer survives the stray decline; Bob can still answer it.
+        var state = _factory.Services.GetRequiredService<CallStateManager>();
+        Assert.NotNull(await state.GetOfferAsync(call.CallId));
+
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
+    }
+
     // ── Auth token endpoint restriction (step 3) ───────────
 
     [Fact]

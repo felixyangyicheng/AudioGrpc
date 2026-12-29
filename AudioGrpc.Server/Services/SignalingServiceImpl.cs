@@ -250,6 +250,14 @@ public class SignalingServiceImpl : SignalingBase
             return new Empty();
         }
 
+        // Only the callee may answer: a stale or forged request from anyone
+        // else must not silently hijack the call.
+        if (request.UserId != offer.CalleeId)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Only the callee can answer this call."));
+        }
+
         var caller = await _state.GetUserAsync(offer.CallerId);
         var callee = await _state.GetUserAsync(offer.CalleeId);
 
@@ -281,9 +289,19 @@ public class SignalingServiceImpl : SignalingBase
     public override async Task<Empty> DeclineCall(AnswerCallRequest request, ServerCallContext context)
     {
         await _state.TouchAsync(request.UserId);
-        var offer = await _state.RemoveOfferAsync(request.CallId);
+        var offer = await _state.GetOfferAsync(request.CallId);
         if (offer == null)
             return new Empty();
+
+        // Only the callee may decline; validate before removing so a stray
+        // request from anyone else leaves the offer intact for the callee.
+        if (request.UserId != offer.CalleeId)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Only the callee can decline this call."));
+        }
+
+        await _state.RemoveOfferAsync(request.CallId);
 
         var caller = await _state.GetUserAsync(offer.CallerId);
         var callee = await _state.GetUserAsync(offer.CalleeId);
