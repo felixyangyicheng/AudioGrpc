@@ -107,24 +107,22 @@ public class AudioStreamServiceImpl : AudioStreamBase
             {
                 if (!_localParticipants.TryGetValue(chunk.CallId, out var participants)) return;
 
+                // Fan out to every other participant concurrently: one slow
+                // writer (per-stream backpressure) must not hold up delivery
+                // to the rest. Each write handles its own failure, so the
+                // WhenAll aggregate never throws.
+                List<Task>? writes = null;
                 foreach (var (uid, writer) in participants)
                 {
                     // Skip the sender's own local writer — their other
                     // instances already got the chunk via the bus.
                     if (uid == chunk.FromUserId) continue;
 
-                    try
-                    {
-                        await writer.WriteAsync(chunk);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex,
-                            "Failed to forward audio chunk to {UserId} in call {CallId}; dropping participant",
-                            uid, chunk.CallId);
-                        participants.TryRemove(uid, out _);
-                    }
+                    writes ??= new List<Task>(participants.Count);
+                    writes.Add(ForwardToParticipantAsync(participants, uid, writer, chunk));
                 }
+                if (writes != null)
+                    await Task.WhenAll(writes);
             }, CancellationToken.None);
 
             // Gate publishing on the subscription being live so the first
@@ -137,6 +135,27 @@ public class AudioStreamServiceImpl : AudioStreamBase
         finally
         {
             _subscriptionGate.Release();
+        }
+    }
+
+    /// <summary>Writes one chunk to a single participant; drops that
+    /// participant from the call when the write fails (their stream is gone).
+    /// Exceptions are handled here so a failing participant never aborts the
+    /// fan-out to the others.</summary>
+    private async Task ForwardToParticipantAsync(
+        ConcurrentDictionary<string, IAsyncStreamWriter<AudioChunk>> participants,
+        string userId, IAsyncStreamWriter<AudioChunk> writer, AudioChunk chunk)
+    {
+        try
+        {
+            await writer.WriteAsync(chunk);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Failed to forward audio chunk to {UserId} in call {CallId}; dropping participant",
+                userId, chunk.CallId);
+            participants.TryRemove(userId, out _);
         }
     }
 

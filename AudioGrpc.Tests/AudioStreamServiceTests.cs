@@ -51,6 +51,27 @@ public sealed class AudioStreamServiceTests
         public WriteOptions? WriteOptions { get; set; } = new WriteOptions();
     }
 
+    /// <summary>A writer whose every WriteAsync blocks until the given gate
+    /// task completes, modelling a slow / backpressured participant.</summary>
+    private sealed class GatedStreamWriter : IServerStreamWriter<AudioChunk>
+    {
+        private readonly Task _gate;
+
+        public GatedStreamWriter(Task gate) => _gate = gate;
+
+        public List<AudioChunk> Written { get; } = new();
+
+        public async Task WriteAsync(AudioChunk message)
+        {
+            await _gate;
+            lock (Written) { Written.Add(message); }
+        }
+
+        public Task WriteAsync(AudioChunk message, CancellationToken cancellationToken) => WriteAsync(message);
+
+        public WriteOptions? WriteOptions { get; set; } = new WriteOptions();
+    }
+
     private sealed class FakeCallContext : ServerCallContext
     {
         protected override string MethodCore => "/AudioStream/StreamAudio";
@@ -111,6 +132,16 @@ public sealed class AudioStreamServiceTests
         participants[userId] = writer;
     }
 
+    /// <summary>Polls <paramref name="condition"/> until it holds or the
+    /// timeout elapses, then asserts it held.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && sw.Elapsed < timeout)
+            await Task.Delay(10);
+        Assert.True(condition(), "Condition was not met within the timeout.");
+    }
+
     [Fact]
     public async Task StreamAudio_ForwardsChunksToOtherParticipants()
     {
@@ -135,6 +166,40 @@ public sealed class AudioStreamServiceTests
 
         // Alice should NOT receive her own chunk (self-skip).
         Assert.DoesNotContain(writerA.Written, c => c.FromUserId == "alice" && c.AudioData.Length > 0);
+    }
+
+    [Fact]
+    public async Task StreamAudio_SlowParticipantDoesNotBlockOthers()
+    {
+        var service = CreateService(out var bus);
+        var callId = "call-1";
+
+        // Bob receives instantly; Carol's writer blocks on a gate, modelling a
+        // slow / backpressured participant.
+        var carolGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerBob = new FakeStreamWriter();
+        var writerCarol = new GatedStreamWriter(carolGate.Task);
+        PreRegisterParticipant(service, callId, "bob", writerBob);
+        PreRegisterParticipant(service, callId, "carol", writerCarol);
+
+        var readerA = new FakeStreamReader(new[] { Chunk(callId, "alice") });
+        var writerA = new FakeStreamWriter();
+
+        var aliceTask = service.StreamAudio(readerA, writerA, new FakeCallContext());
+
+        // The fan-out is parallel: Bob gets the chunk even though Carol's
+        // write is still blocked. (Sequential delivery could leave Bob stuck
+        // behind Carol depending on iteration order.)
+        await WaitUntilAsync(() => writerBob.Written.Count > 0, TimeSpan.FromSeconds(5));
+        Assert.False(aliceTask.IsCompleted); // Carol's write is still in flight.
+        Assert.Empty(writerCarol.Written);
+
+        // Release Carol; the stream then completes and she gets the chunk.
+        carolGate.TrySetResult();
+        await aliceTask;
+
+        Assert.Single(writerCarol.Written);
+        Assert.Equal("alice", writerCarol.Written[0].FromUserId);
     }
 
     [Fact]
