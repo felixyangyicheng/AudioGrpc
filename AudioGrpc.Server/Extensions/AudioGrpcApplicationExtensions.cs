@@ -82,7 +82,7 @@ public static class AudioGrpcApplicationExtensions
         var jwtSigningKey = app.Configuration["AudioGrpc:Jwt:SigningKey"] ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(jwtSigningKey))
         {
-            var jwtLifetimeHours = app.Configuration.GetValue("AudioGrpc:Jwt:LifetimeHours", 8);
+            var jwtLifetimeHours = app.Configuration.GetValue("AudioGrpc:Jwt:LifetimeHours", 8.0);
             var sharedAuthToken = app.Configuration["AudioGrpc:AuthToken"] ?? string.Empty;
 
             if (string.IsNullOrWhiteSpace(sharedAuthToken))

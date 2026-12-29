@@ -329,5 +329,234 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         ex = await Assert.ThrowsAsync<RpcException>(async () => await client.JoinAsync(new JoinRequest { Username = "y" }, headers: bad).ResponseAsync);
         Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
     }
+
+    // ── SendSignal validation (step 1) ─────────────────────
+
+    [Fact]
+    public async Task SendSignal_UnknownCall_NotFound()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await _client.SendSignalAsync(new SignalRequest
+            {
+                CallId = "nonexistent-call",
+                FromUserId = aliceId,
+                ToUserId = bobId,
+                Data = new SignalData { Type = "offer", Payload = "{}" }
+            }).ResponseAsync);
+        Assert.Equal(StatusCode.NotFound, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task SendSignal_NonParticipant_InvalidArgument()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        // Create a call between alice and bob.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
+        // Carol (not in the call) sends a signal → InvalidArgument.
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await _client.SendSignalAsync(new SignalRequest
+            {
+                CallId = call.CallId,
+                FromUserId = carolId,
+                ToUserId = bobId,
+                Data = new SignalData { Type = "offer", Payload = "{}" }
+            }).ResponseAsync);
+        Assert.Equal(StatusCode.InvalidArgument, ex.StatusCode);
+    }
+
+    // ── CallUser duplicate/self-call validation (step 2) ────
+
+    [Fact]
+    public async Task CallUser_SelfCall_Rejected()
+    {
+        var aliceId = await JoinAsync("alice");
+
+        var resp = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = aliceId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.False(resp.Accepted);
+        Assert.Equal("Cannot call yourself", resp.Message);
+    }
+
+    [Fact]
+    public async Task CallUser_CallerAlreadyInCall_Rejected()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        // Alice calls Bob and answers → active call.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
+        // Alice tries to call Carol while already in a call → rejected.
+        var resp = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = carolId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.False(resp.Accepted);
+        Assert.Equal("Caller is already in a call", resp.Message);
+    }
+
+    [Fact]
+    public async Task CallUser_CalleeAlreadyInCall_Rejected()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        // Alice calls Bob and answers → active call with Bob as callee.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
+        // Carol tries to call Bob while Bob is already in a call → rejected.
+        var resp = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = carolId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.False(resp.Accepted);
+        Assert.Equal("Callee is already in a call", resp.Message);
+    }
+
+    [Fact]
+    public async Task CallUser_PendingOffer_Rejected()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+        var carolId = await JoinAsync("carol");
+
+        // Alice calls Bob (pending offer, not yet answered).
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+
+        // Alice tries to call Carol while having a pending offer → rejected.
+        var resp = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = carolId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.False(resp.Accepted);
+        Assert.Equal("Caller already has a pending call", resp.Message);
+    }
+
+    // ── Auth token endpoint restriction (step 3) ───────────
+
+    [Fact]
+    public async Task AuthToken_Endpoint_RequiresSharedToken_WhenConfigured()
+    {
+        using var factory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(b => b
+                .UseSetting("AudioGrpc:Jwt:SigningKey", "integration-test-signing-key-0123456789")
+                .UseSetting("AudioGrpc:AuthToken", "shared-secret"));
+
+        var http = factory.CreateClient();
+
+        // Without the shared token → 401.
+        var noAuth = await http.PostAsync("/auth/token", null);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, noAuth.StatusCode);
+
+        // With the wrong token → 401.
+        var wrongReq = new HttpRequestMessage(HttpMethod.Post, "/auth/token");
+        wrongReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "wrong");
+        var wrong = await http.SendAsync(wrongReq);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, wrong.StatusCode);
+
+        // With the correct token → 200 + token.
+        var okReq = new HttpRequestMessage(HttpMethod.Post, "/auth/token");
+        okReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "shared-secret");
+        var ok = await http.SendAsync(okReq);
+        Assert.True(ok.IsSuccessStatusCode);
+        using var doc = JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var token = doc.RootElement.GetProperty("token").GetString();
+        Assert.False(string.IsNullOrEmpty(token));
+    }
+
+    // ── JWT expiry (step 7 / item 8) ───────────────────────
+
+    [Fact]
+    public async Task JwtAuth_ExpiredToken_Rejected()
+    {
+        using var factory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(b => b
+                .UseSetting("AudioGrpc:Jwt:SigningKey", "integration-test-signing-key-0123456789")
+                .UseSetting("AudioGrpc:Jwt:LifetimeHours", "0.001")); // ~3.6 seconds
+
+        var http = factory.CreateClient();
+        var tokenResp = await http.PostAsync("/auth/token", null);
+        Assert.True(tokenResp.IsSuccessStatusCode);
+        using var doc = JsonDocument.Parse(await tokenResp.Content.ReadAsStringAsync());
+        var token = doc.RootElement.GetProperty("token").GetString();
+        Assert.False(string.IsNullOrEmpty(token));
+
+        using var channel = CreateChannel(factory);
+        var client = new SignalingClient(channel);
+
+        var headers = new Metadata { { "authorization", $"Bearer {token}" } };
+        // Should work before expiry.
+        var resp = await client.JoinAsync(new JoinRequest { Username = "x" }, headers: headers);
+        Assert.False(string.IsNullOrEmpty(resp.UserId));
+
+        // Wait for the token to expire.
+        await Task.Delay(TimeSpan.FromSeconds(5));
+
+        // Now the token should be expired.
+        var ex = await Assert.ThrowsAsync<RpcException>(async () =>
+            await client.JoinAsync(new JoinRequest { Username = "y" }, headers: headers).ResponseAsync);
+        Assert.Equal(StatusCode.Unauthenticated, ex.StatusCode);
+    }
 }
 
