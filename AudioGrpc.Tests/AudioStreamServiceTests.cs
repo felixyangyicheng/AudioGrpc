@@ -48,7 +48,7 @@ public sealed class AudioStreamServiceTests
 
         public Task WriteAsync(AudioChunk message, CancellationToken cancellationToken) => WriteAsync(message);
 
-        public WriteOptions WriteOptions { get; set; } = new WriteOptions();
+        public WriteOptions? WriteOptions { get; set; } = new WriteOptions();
     }
 
     private sealed class FakeCallContext : ServerCallContext
@@ -61,7 +61,7 @@ public sealed class AudioStreamServiceTests
         protected override CancellationToken CancellationTokenCore => CancellationToken.None;
         protected override Metadata ResponseTrailersCore => new Metadata();
         protected override Status StatusCore { get; set; } = Status.DefaultSuccess;
-        protected override WriteOptions WriteOptionsCore { get; set; } = new WriteOptions();
+        protected override WriteOptions? WriteOptionsCore { get; set; } = new WriteOptions();
         protected override AuthContext AuthContextCore => new AuthContext("peerIdentityPropertyName", new Dictionary<string, List<AuthProperty>>());
         protected override IDictionary<object, object> UserStateCore => new Dictionary<object, object>();
         protected override Task WriteResponseHeadersAsyncCore(Metadata headers) => Task.CompletedTask;
@@ -127,11 +127,11 @@ public sealed class AudioStreamServiceTests
 
         await service.StreamAudio(readerA, writerA, new FakeCallContext());
 
-        // Bob should receive Alice's chunk. The service publishes the first
-        // chunk twice (once before the loop, once inside), so expect 2 copies.
-        Assert.NotEmpty(writerB.Written);
-        Assert.All(writerB.Written, c => Assert.Equal("alice", c.FromUserId));
-        Assert.All(writerB.Written, c => Assert.NotEmpty(c.AudioData));
+        // Bob should receive Alice's chunk exactly once (the first-chunk
+        // double-publish bug is fixed).
+        Assert.Single(writerB.Written);
+        Assert.Equal("alice", writerB.Written[0].FromUserId);
+        Assert.NotEmpty(writerB.Written[0].AudioData);
 
         // Alice should NOT receive her own chunk (self-skip).
         Assert.DoesNotContain(writerA.Written, c => c.FromUserId == "alice" && c.AudioData.Length > 0);
@@ -153,12 +153,11 @@ public sealed class AudioStreamServiceTests
 
         await service.StreamAudio(readerA, writerA, new FakeCallContext());
 
-        // Bob receives Alice's real chunk (the probe may also be forwarded
-        // but has empty audio). Filter to non-empty chunks.
-        var realChunks = writerB.Written.Where(c => c.AudioData.Length > 0).ToList();
-        Assert.Single(realChunks);
-        Assert.Equal("alice", realChunks[0].FromUserId);
-        Assert.NotEmpty(realChunks[0].AudioData);
+        // Bob receives exactly Alice's real chunk. The empty registration
+        // probe is skipped entirely (never forwarded).
+        Assert.Single(writerB.Written, c => c.AudioData.Length > 0);
+        Assert.DoesNotContain(writerB.Written, c => c.AudioData.Length == 0);
+        Assert.All(writerB.Written, c => Assert.Equal("alice", c.FromUserId));
     }
 
     [Fact]

@@ -63,12 +63,13 @@ public class AudioStreamServiceImpl : AudioStreamBase
                 await _bus.PublishCallAudioAsync(callId, firstChunk);
             }
 
-            do
+            // MoveNext advances before each read, so this forwards every
+            // chunk after the first exactly once (the first was published
+            // above, or skipped when it was the empty registration probe).
+            while (await requestStream.MoveNext(context.CancellationToken))
             {
-                var chunk = requestStream.Current;
-                await _bus.PublishCallAudioAsync(callId, chunk);
+                await _bus.PublishCallAudioAsync(callId, requestStream.Current);
             }
-            while (await requestStream.MoveNext(context.CancellationToken));
         }
         catch (OperationCanceledException)
         {
