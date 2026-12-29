@@ -139,4 +139,13 @@ public class InMemoryCallStateStore : ICallStateStore
             o.CallerId == userId && now - o.CreatedAt <= CallStateLimits.OfferTtl);
         return Task.FromResult(offer);
     }
+
+    public Task<List<CallOffer>> GetPendingOffersForCalleeAsync(string userId)
+    {
+        var now = _time.GetUtcNow().UtcDateTime;
+        var offers = _pendingOffers.Values
+            .Where(o => o.CalleeId == userId && now - o.CreatedAt <= CallStateLimits.OfferTtl)
+            .ToList();
+        return Task.FromResult(offers);
+    }
 }

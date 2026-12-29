@@ -82,6 +82,9 @@ public class CallStateManager
     public Task<CallOffer?> GetPendingOfferForUserAsync(string userId) =>
         _store.GetPendingOfferForUserAsync(userId);
 
+    public Task<List<CallOffer>> GetPendingOffersForCalleeAsync(string userId) =>
+        _store.GetPendingOffersForCalleeAsync(userId);
+
     // ── Server-push events ───────────────────────────────────
 
     public Task PushEventAsync(string userId, ServerEvent evt) =>

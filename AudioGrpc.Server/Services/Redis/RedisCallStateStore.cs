@@ -179,6 +179,13 @@ public class RedisCallStateStore : ICallStateStore
         await db.HashSetAsync("ag:offerbycaller:" + callerId, "callId", callId);
         await db.KeyExpireAsync("ag:offerbycaller:" + callerId, _offerTtl);
 
+        // Per-callee index (hash field per callId — several callers may ring
+        // the same user) so GetPendingOffersForCalleeAsync can find and cancel
+        // a leaving callee's offers.
+        await db.HashSetAsync("ag:offertocallee:" + calleeId, callId,
+            ToUnixMs(_time.GetUtcNow().UtcDateTime));
+        await db.KeyExpireAsync("ag:offertocallee:" + calleeId, _offerTtl);
+
         return new CallOffer
         {
             CallId = callId,
@@ -210,7 +217,10 @@ public class RedisCallStateStore : ICallStateStore
         var offer = await GetOfferAsync(callId);
         await db.KeyDeleteAsync(OfferKeyPrefix + callId);
         if (offer != null)
+        {
             await db.KeyDeleteAsync("ag:offerbycaller:" + offer.CallerId);
+            await db.HashDeleteAsync("ag:offertocallee:" + offer.CalleeId, callId);
+        }
         return offer;
     }
 
@@ -280,5 +290,28 @@ public class RedisCallStateStore : ICallStateStore
         var callId = await Db.HashGetAsync("ag:offerbycaller:" + userId, "callId");
         if (callId.IsNull) return null;
         return await GetOfferAsync(callId!);
+    }
+
+    public async Task<List<CallOffer>> GetPendingOffersForCalleeAsync(string userId)
+    {
+        var db = Db;
+        var key = "ag:offertocallee:" + userId;
+        var entries = await db.HashGetAllAsync(key);
+        if (entries.Length == 0) return new List<CallOffer>();
+
+        var result = new List<CallOffer>(entries.Length);
+        var stale = new List<RedisValue>(entries.Length);
+        foreach (var entry in entries)
+        {
+            var offer = await GetOfferAsync(entry.Name.ToString());
+            if (offer != null) result.Add(offer);
+            else stale.Add(entry.Name); // offer expired or was answered/declined
+        }
+
+        // Prune index fields whose offer is gone so the index cannot grow stale.
+        if (stale.Count > 0)
+            await db.HashDeleteAsync(key, stale.ToArray());
+
+        return result;
     }
 }

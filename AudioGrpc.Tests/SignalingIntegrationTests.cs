@@ -493,6 +493,113 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         Assert.Equal("Caller already has a pending call", resp.Message);
     }
 
+    // ── Leave cleans up call state (step 2) ────────────────
+
+    [Fact]
+    public async Task Leave_ActiveCall_EndsAndNotifiesOtherParticipant()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+
+        // Bob listens for the CallEnded event.
+        using var bobCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var bobStream = _client.EventStream(
+            new EventStreamRequest { UserId = bobId }, cancellationToken: bobCts.Token);
+        Assert.Equal(ServerEvent.EventOneofCase.UserListUpdate,
+            (await ReadNextAsync(bobStream, bobCts.Token)).EventCase);
+
+        // Alice calls Bob and Bob answers → active call.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+        await _client.AnswerCallAsync(new AnswerCallRequest
+        {
+            CallId = call.CallId,
+            UserId = bobId,
+            Accept = true
+        });
+
+        var state = _factory.Services.GetRequiredService<CallStateManager>();
+        Assert.NotNull(await state.GetCallAsync(call.CallId));
+
+        // Alice leaves → the call is removed and Bob is notified.
+        await _client.LeaveAsync(new LeaveRequest { UserId = aliceId });
+        Assert.Null(await state.GetCallAsync(call.CallId));
+
+        var ended = await ReadMatchingAsync(bobStream,
+            e => e.EventCase == ServerEvent.EventOneofCase.CallEnded, bobCts.Token);
+        Assert.Equal(call.CallId, ended.CallEnded.CallId);
+        Assert.Equal(aliceId, ended.CallEnded.ByUserId);
+    }
+
+    [Fact]
+    public async Task Leave_CallerLeavesWithPendingOffer_CalleeNotified()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+
+        // Bob listens for the cancellation event.
+        using var bobCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var bobStream = _client.EventStream(
+            new EventStreamRequest { UserId = bobId }, cancellationToken: bobCts.Token);
+        Assert.Equal(ServerEvent.EventOneofCase.UserListUpdate,
+            (await ReadNextAsync(bobStream, bobCts.Token)).EventCase);
+
+        // Alice calls Bob but does not answer → pending offer.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+
+        // Alice leaves → her pending offer is cancelled and Bob is told.
+        await _client.LeaveAsync(new LeaveRequest { UserId = aliceId });
+
+        var cancelled = await ReadMatchingAsync(bobStream,
+            e => e.EventCase == ServerEvent.EventOneofCase.CallResult, bobCts.Token);
+        Assert.Equal(call.CallId, cancelled.CallResult.CallId);
+        Assert.False(cancelled.CallResult.Success);
+        Assert.Equal(aliceId, cancelled.CallResult.RemoteUser.UserId);
+    }
+
+    [Fact]
+    public async Task Leave_CalleeLeavesWithPendingOffer_CallerNotified()
+    {
+        var aliceId = await JoinAsync("alice");
+        var bobId = await JoinAsync("bob");
+
+        // Alice listens for the cancellation event.
+        using var aliceCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var aliceStream = _client.EventStream(
+            new EventStreamRequest { UserId = aliceId }, cancellationToken: aliceCts.Token);
+        Assert.Equal(ServerEvent.EventOneofCase.UserListUpdate,
+            (await ReadNextAsync(aliceStream, aliceCts.Token)).EventCase);
+
+        // Alice calls Bob but Bob does not answer → pending offer.
+        var call = await _client.CallUserAsync(new CallRequest
+        {
+            CallerId = aliceId,
+            CalleeId = bobId,
+            Mode = CallMode.Webrtc
+        });
+        Assert.True(call.Accepted);
+
+        // Bob (the callee) leaves → the offer is cancelled and Alice is told.
+        await _client.LeaveAsync(new LeaveRequest { UserId = bobId });
+
+        var cancelled = await ReadMatchingAsync(aliceStream,
+            e => e.EventCase == ServerEvent.EventOneofCase.CallResult, aliceCts.Token);
+        Assert.Equal(call.CallId, cancelled.CallResult.CallId);
+        Assert.False(cancelled.CallResult.Success);
+        Assert.Equal(bobId, cancelled.CallResult.RemoteUser.UserId);
+    }
+
     // ── Auth token endpoint restriction (step 3) ───────────
 
     [Fact]

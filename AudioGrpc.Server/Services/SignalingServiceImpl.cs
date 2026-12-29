@@ -77,11 +77,78 @@ public class SignalingServiceImpl : SignalingBase
         var user = await _state.GetUserAsync(request.UserId);
         if (user != null)
         {
+            // Clean up call state involving the leaving user first (while we
+            // still know their username) so the other side is not left
+            // ringing or orphaned by a stale offer/call.
+            await CleanupCallStateOnLeaveAsync(user);
+
             await _state.RemoveUserAsync(request.UserId);
             _logger.LogInformation("User {Username} left", user.Username);
             await _state.BroadcastUserListAsync();
         }
         return new Empty();
+    }
+
+    /// <summary>
+    /// Ends the leaving user's active call and cancels their pending offers
+    /// (as caller and as callee), notifying the counterparties so their
+    /// clients stop ringing / show the call as gone.
+    /// </summary>
+    private async Task CleanupCallStateOnLeaveAsync(User user)
+    {
+        // End the user's active call (if any); notify the other participants.
+        var call = await _state.GetActiveCallForUserAsync(user.UserId);
+        if (call != null)
+        {
+            await _state.RemoveCallAsync(call.CallId);
+            foreach (var uid in call.UserIds.Where(u => u != user.UserId))
+            {
+                await _state.PushEventAsync(uid, new ServerEvent
+                {
+                    CallEnded = new CallEnded
+                    {
+                        CallId = call.CallId,
+                        ByUserId = user.UserId
+                    }
+                });
+            }
+        }
+
+        // Cancel the user's pending offer as caller; notify the callee.
+        var offer = await _state.GetPendingOfferForUserAsync(user.UserId);
+        if (offer != null)
+        {
+            await _state.RemoveOfferAsync(offer.CallId);
+            await _state.PushEventAsync(offer.CalleeId, new ServerEvent
+            {
+                CallResult = new CallResult
+                {
+                    CallId = offer.CallId,
+                    Success = false,
+                    Message = "Caller left",
+                    RemoteUser = new UserInfo { UserId = user.UserId, Username = user.Username },
+                    Mode = offer.Mode
+                }
+            });
+        }
+
+        // Cancel pending offers targeting the user as callee; notify each caller.
+        var offersAsCallee = await _state.GetPendingOffersForCalleeAsync(user.UserId);
+        foreach (var o in offersAsCallee)
+        {
+            await _state.RemoveOfferAsync(o.CallId);
+            await _state.PushEventAsync(o.CallerId, new ServerEvent
+            {
+                CallResult = new CallResult
+                {
+                    CallId = o.CallId,
+                    Success = false,
+                    Message = "Callee left",
+                    RemoteUser = new UserInfo { UserId = user.UserId, Username = user.Username },
+                    Mode = o.Mode
+                }
+            });
+        }
     }
 
     public override async Task<Empty> Heartbeat(HeartbeatRequest request, ServerCallContext context)

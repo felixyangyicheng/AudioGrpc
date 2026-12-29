@@ -38,4 +38,9 @@ public interface ICallStateStore
 
     /// <summary>Finds the pending offer (if any) created by <paramref name="userId"/>.</summary>
     Task<CallOffer?> GetPendingOfferForUserAsync(string userId);
+
+    /// <summary>Finds every pending offer targeting <paramref name="userId"/>
+    /// as the callee (several callers may ring the same user at once). Used
+    /// to cancel a leaving callee's offers so callers are not orphaned.</summary>
+    Task<List<CallOffer>> GetPendingOffersForCalleeAsync(string userId);
 }
