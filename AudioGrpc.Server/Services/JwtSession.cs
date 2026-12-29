@@ -15,6 +15,14 @@ public static class JwtSession
 {
     public const string Issuer = "audiogrpc";
 
+    /// <summary>
+    /// Default tolerance applied to the <c>exp</c> check so small clock skew
+    /// between server instances (or between a server and a client that minted
+    /// the token) does not cause spurious rejections. Override per deployment
+    /// with <c>AudioGrpc:Jwt:ClockSkewLeewaySeconds</c>.
+    /// </summary>
+    public static readonly TimeSpan DefaultClockSkewLeeway = TimeSpan.FromSeconds(60);
+
     /// <summary>Issues a session token and returns it with its expiry.</summary>
     public static (string Token, DateTimeOffset ExpiresAtUtc) Issue(
         string signingKey, DateTimeOffset nowUtc, TimeSpan lifetime)
@@ -36,12 +44,17 @@ public static class JwtSession
     /// <summary>
     /// Validates a <c>Bearer &lt;jwt&gt;</c> header value against the signing
     /// key: signature, issuer and expiry. <paramref name="reason"/> explains
-    /// the first failure when the result is false.
+    /// the first failure when the result is false. <paramref name="clockSkewLeeway"/>
+    /// is added to the token's <c>exp</c> before the expiry comparison so that
+    /// minor clock skew does not reject an otherwise-valid token; it defaults
+    /// to <see cref="DefaultClockSkewLeeway"/>.
     /// </summary>
     public static bool Validate(
-        string authorizationHeader, string signingKey, DateTimeOffset nowUtc, out string reason)
+        string authorizationHeader, string signingKey, DateTimeOffset nowUtc, out string reason,
+        TimeSpan? clockSkewLeeway = null)
     {
         reason = string.Empty;
+        var leeway = clockSkewLeeway ?? DefaultClockSkewLeeway;
 
         const string prefix = "Bearer ";
         if (!authorizationHeader.StartsWith(prefix, StringComparison.Ordinal))
@@ -92,7 +105,7 @@ public static class JwtSession
                 return false;
             }
 
-            if (DateTimeOffset.FromUnixTimeSeconds(exp.GetInt64()) <= nowUtc)
+            if (DateTimeOffset.FromUnixTimeSeconds(exp.GetInt64()) + leeway <= nowUtc)
             {
                 reason = "Token expired.";
                 return false;

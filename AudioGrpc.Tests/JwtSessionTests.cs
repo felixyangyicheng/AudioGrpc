@@ -36,6 +36,28 @@ public class JwtSessionTests
     }
 
     [Fact]
+    public void Validate_WithinClockSkewLeeway_StillValid()
+    {
+        var (token, _) = JwtSession.Issue(Key, Now, TimeSpan.FromHours(1));
+
+        // 30 s past exp is inside the default 60 s leeway → still accepted.
+        Assert.True(JwtSession.Validate($"Bearer {token}", Key, Now.AddHours(1).AddSeconds(30), out _));
+        // 90 s past exp is beyond the leeway → expired.
+        Assert.False(JwtSession.Validate($"Bearer {token}", Key, Now.AddHours(1).AddSeconds(90), out _));
+    }
+
+    [Fact]
+    public void Validate_ZeroLeeway_ExpiresExactlyAtExp()
+    {
+        var (token, _) = JwtSession.Issue(Key, Now, TimeSpan.FromHours(1));
+
+        // One second before exp → valid even with zero leeway.
+        Assert.True(JwtSession.Validate($"Bearer {token}", Key, Now.AddHours(1).AddSeconds(-1), out _, TimeSpan.Zero));
+        // Exactly at exp with zero leeway → expired (exp <= now).
+        Assert.False(JwtSession.Validate($"Bearer {token}", Key, Now.AddHours(1), out _, TimeSpan.Zero));
+    }
+
+    [Fact]
     public void Validate_TamperedPayload_Rejected()
     {
         var (token, _) = JwtSession.Issue(Key, Now, TimeSpan.FromHours(8));

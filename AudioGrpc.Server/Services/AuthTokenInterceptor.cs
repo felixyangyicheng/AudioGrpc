@@ -21,12 +21,15 @@ public class AuthTokenInterceptor : Interceptor
 
     private readonly string _sharedToken;
     private readonly string _jwtSigningKey;
+    private readonly TimeSpan _clockSkewLeeway;
     private readonly ILogger<AuthTokenInterceptor> _logger;
 
     public AuthTokenInterceptor(IConfiguration configuration, ILogger<AuthTokenInterceptor> logger)
     {
         _sharedToken = configuration["AudioGrpc:AuthToken"] ?? string.Empty;
         _jwtSigningKey = configuration["AudioGrpc:Jwt:SigningKey"] ?? string.Empty;
+        _clockSkewLeeway = TimeSpan.FromSeconds(configuration.GetValue(
+            "AudioGrpc:Jwt:ClockSkewLeewaySeconds", JwtSession.DefaultClockSkewLeeway.TotalSeconds));
         _logger = logger;
 
         _logger.LogInformation("gRPC auth mode: {Mode}",
@@ -48,7 +51,8 @@ public class AuthTokenInterceptor : Interceptor
                 _logger.LogDebug("Auth check for {Method}: missing authorization header", context.Method);
                 return false;
             }
-            var valid = JwtSession.Validate(header, _jwtSigningKey, DateTimeOffset.UtcNow, out var reason);
+            var valid = JwtSession.Validate(header, _jwtSigningKey, DateTimeOffset.UtcNow,
+                out var reason, _clockSkewLeeway);
             if (!valid) _logger.LogDebug("Auth check for {Method} rejected: {Reason}", context.Method, reason);
             return valid;
         }

@@ -757,7 +757,8 @@ public sealed class SignalingIntegrationTests : IAsyncLifetime
         using var factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(b => b
                 .UseSetting("AudioGrpc:Jwt:SigningKey", "integration-test-signing-key-0123456789")
-                .UseSetting("AudioGrpc:Jwt:LifetimeHours", "0.001")); // ~3.6 seconds
+                .UseSetting("AudioGrpc:Jwt:LifetimeHours", "0.001") // ~3.6 seconds
+                .UseSetting("AudioGrpc:Jwt:ClockSkewLeewaySeconds", "0")); // no leeway → expires on schedule
 
         var http = factory.CreateClient();
         var tokenResp = await http.PostAsync("/auth/token", null);
